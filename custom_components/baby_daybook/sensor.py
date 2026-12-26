@@ -19,7 +19,7 @@ from homeassistant.const import (
     UnitOfTime,
     UnitOfVolume,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
@@ -205,13 +205,31 @@ async def async_setup_entry(
     entry: BabyDaybookConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the sensors for every baby in the account."""
+    """Set up the sensors for every baby, including a baby found after setup."""
     coordinator = entry.runtime_data.coordinator
-    entities: list[BabyDaybookSensor] = []
-    for baby_uid in coordinator.data.babies:
-        for description in SENSORS:
-            entities.append(BabyDaybookSensor(coordinator, entry.entry_id, baby_uid, description))
-    async_add_entities(entities)
+    seen: set[str] = set()
+
+    @callback
+    def _add_new_babies() -> None:
+        """Add entities for babies the payload did not have at setup.
+
+        A later poll can publish a baby the first one did not have — one whose
+        profile could not be read at setup, or a new sibling — and entities are
+        registered per baby, so without this the baby would stay invisible until
+        someone reloaded the entry.
+        """
+        new_uids = [uid for uid in coordinator.data.babies if uid not in seen]
+        if not new_uids:
+            return
+        seen.update(new_uids)
+        async_add_entities(
+            BabyDaybookSensor(coordinator, entry.entry_id, uid, description)
+            for uid in new_uids
+            for description in SENSORS
+        )
+
+    _add_new_babies()
+    entry.async_on_unload(coordinator.async_add_listener(_add_new_babies))
 
 
 class BabyDaybookSensor(BabyDaybookEntity, SensorEntity):

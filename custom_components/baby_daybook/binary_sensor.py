@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import BabyDaybookConfigEntry
@@ -15,12 +15,28 @@ async def async_setup_entry(
     entry: BabyDaybookConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up one 'sleeping now' sensor per baby."""
+    """Set up one 'sleeping now' sensor per baby, including a baby found later."""
     coordinator = entry.runtime_data.coordinator
-    async_add_entities(
-        SleepingNowBinarySensor(coordinator, entry.entry_id, baby_uid)
-        for baby_uid in coordinator.data.babies
-    )
+    seen: set[str] = set()
+
+    @callback
+    def _add_new_babies() -> None:
+        """Add a sensor for a baby the payload did not have at setup.
+
+        Entities are registered per baby, so a baby that only appears in a later
+        poll (a profile that could not be read at setup, or a new sibling) would
+        otherwise stay invisible until the entry is reloaded.
+        """
+        new_uids = [uid for uid in coordinator.data.babies if uid not in seen]
+        if not new_uids:
+            return
+        seen.update(new_uids)
+        async_add_entities(
+            SleepingNowBinarySensor(coordinator, entry.entry_id, uid) for uid in new_uids
+        )
+
+    _add_new_babies()
+    entry.async_on_unload(coordinator.async_add_listener(_add_new_babies))
 
 
 class SleepingNowBinarySensor(BabyDaybookEntity, BinarySensorEntity):

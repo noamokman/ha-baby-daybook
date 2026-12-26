@@ -600,6 +600,24 @@ async def test_a_failed_profile_read_keeps_the_held_baby(hass, monkeypatch):
     assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
 
 
+async def test_a_baby_that_appears_later_gets_entities(hass, monkeypatch):
+    """A baby published after setup must not wait for a reload to be visible."""
+
+    class GrowingApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM)]
+
+    entry = await setup_entry(hass, monkeypatch, api_class=GrowingApi, **{CONF_BABIES: []})
+    assert hass.states.get("sensor.oren_age_months") is None
+
+    GrowingApi.babies = [dict(ADAM), dict(OREN)]
+    await _refresh(entry, hass)
+
+    assert hass.states.get("sensor.oren_age_months") is not None
+    assert hass.states.get("binary_sensor.oren_sleeping_now") is not None
+    # The baby that was there all along keeps its entities.
+    assert hass.states.get("sensor.adam_bottle_volume_today") is not None
+
+
 async def test_the_options_flow_can_fix_a_stale_selection(hass, monkeypatch):
     """The picker works when the entry is not running — the case that needs it."""
 
