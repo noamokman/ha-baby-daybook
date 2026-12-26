@@ -159,45 +159,41 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             baby = _carry_forward(previous.get(uid), uid)
             try:
                 profile = await self.api.async_get_baby(self.session, uid)
-            except BabyDaybookAuthError:
-                raise
-            except BabyDaybookError as err:
-                # A failed profile read is not a removal: keep serving the profile
-                # we already hold rather than dropping the baby from the payload.
-                if not baby.profile:
-                    failures.append(err)
-                    continue
-                _LOGGER.debug(
-                    "Baby Daybook: profile read failed for %s, keeping the held one: %s", uid, err
-                )
-            else:
                 if profile is None:
                     continue  # gone from the account
                 baby.profile = profile
-            await self._async_refresh_activities(baby, now)
-            await self._async_refresh_metadata(baby, now)
-            baby.summary = summary_module.build_summary(
-                baby.profile,
-                activities=baby.activities,
-                growth=baby.growth,
-                teeth=baby.teeth,
-                daily_notes=baby.daily_notes,
-                now=now,
-                tz=tz,
-                nap_count_override=self.nap_count_override,
-            )
+                await self._async_refresh_activities(baby, now)
+                await self._async_refresh_metadata(baby, now)
+                baby.summary = summary_module.build_summary(
+                    baby.profile,
+                    activities=baby.activities,
+                    growth=baby.growth,
+                    teeth=baby.teeth,
+                    daily_notes=baby.daily_notes,
+                    now=now,
+                    tz=tz,
+                    nap_count_override=self.nap_count_override,
+                )
+            except BabyDaybookAuthError:
+                raise
+            except BabyDaybookError as err:
+                # One baby's failure is not the account's: publish the payload the
+                # other babies have rather than freezing all of them. A baby whose
+                # read fails keeps the payload it already had — the entity
+                # platforms register the babies they are handed, so one that only
+                # becomes readable later is not lost.
+                held = previous.get(uid)
+                if held is None:
+                    _LOGGER.debug("Baby Daybook: skipping %s, could not be read: %s", uid, err)
+                    failures.append(err)
+                    continue
+                _LOGGER.debug("Baby Daybook: keeping the last good payload for %s: %s", uid, err)
+                data.babies[uid] = held
+                continue
             data.babies[uid] = baby
 
         if not data.babies:
             raise UpdateFailed(str(failures[0]) if failures else "No baby could be loaded")
-        if failures and not previous:
-            # Nothing has been published yet. Both platforms create their entities
-            # from the first payload, so setting up with a selected baby missing
-            # would leave it without entities until a manual reload — retry
-            # instead, which is what the poll did before profiles were read
-            # one-by-one. Once something is published, a baby we cannot read is
-            # skipped rather than taking the working babies down with it.
-            raise UpdateFailed(str(failures[0]))
         return data
 
     async def _async_refresh_activities(self, baby: BabyData, now: datetime) -> None:

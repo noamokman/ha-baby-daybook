@@ -546,34 +546,87 @@ async def test_only_the_selected_babies_profiles_are_read(hass, monkeypatch):
     assert api.profile_calls == [ADAM["uid"]]
 
 
-async def test_a_failed_first_profile_read_retries_instead_of_half_setting_up(
-    hass, monkeypatch,
-):
-    """A baby without a profile at setup would never get entities: retry instead."""
+async def test_a_first_refresh_that_reads_no_baby_at_all_is_retried(hass, monkeypatch):
+    """Nothing readable means the entry has no devices to offer: retry."""
 
-    class HalfBrokenApi(FakeApi):
-        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
-
+    class BrokenApi(FakeApi):
         async def async_get_baby(self, session, baby_uid):
-            if baby_uid == OREN["uid"]:
-                raise BabyDaybookConnectionError("Firestore is unhappy")
-            return await super().async_get_baby(session, baby_uid)
+            raise BabyDaybookConnectionError("Firestore is unhappy")
 
     await hass.config.async_set_time_zone("Asia/Jerusalem")
-    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", HalfBrokenApi)
+    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", BrokenApi)
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="noam@example.com",
-        data={CONF_REFRESH_TOKEN: "r", CONF_USER_ID: "u",
-              CONF_BABIES: [ADAM["uid"], OREN["uid"]]},
+        data={CONF_REFRESH_TOKEN: "r", CONF_USER_ID: "u", CONF_BABIES: [ADAM["uid"]]},
     )
     entry.add_to_hass(hass)
 
-    # Adam reads fine, Oren does not: setting up with Adam alone would leave Oren
-    # without entities until someone reloaded the entry by hand.
     assert await hass.config_entries.async_setup(entry.entry_id) is False
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_a_baby_whose_read_fails_is_served_when_it_recovers(hass, monkeypatch):
+    """A child that cannot be read is not a reason to withhold the other child.
+
+    Both platforms register the babies they are handed, so the child that only
+    becomes readable later gets its entities on the poll that reads it.
+    """
+
+    class RecoveringApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+        broken = True
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.broken and baby_uid == OREN["uid"]:
+                raise BabyDaybookConnectionError("Firestore is unhappy")
+            return await super().async_get_baby(session, baby_uid)
+
+    entry = await setup_entry(hass, monkeypatch, api_class=RecoveringApi, **{CONF_BABIES: []})
+
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+    assert hass.states.get("sensor.oren_age_months") is None
+
+    RecoveringApi.broken = False
+    await _refresh(entry, hass)
+
+    assert hass.states.get("sensor.oren_age_months").state != "unavailable"
+    assert hass.states.get("binary_sensor.oren_sleeping_now").state != "unavailable"
+
+
+async def test_a_failed_child_read_does_not_withhold_the_other_children(hass, monkeypatch):
+    """A read that fails for one baby must not freeze the other baby's data."""
+
+    class HalfBrokenRowsApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+        broken = False
+        rows: ClassVar[list[dict]] = ACTIVITIES
+
+        async def async_list_activities_since(self, session, baby_uid, since, limit=None):
+            if self.broken and baby_uid == OREN["uid"]:
+                raise BabyDaybookConnectionError("Firestore is unhappy")
+            self.calls.append(("activities", baby_uid, since, limit))
+            return [dict(row) for row in self.rows]
+
+    entry = await setup_entry(
+        hass, monkeypatch, api_class=HalfBrokenRowsApi, **{CONF_BABIES: []}
+    )
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+    assert hass.states.get("sensor.oren_bottle_volume_today").state == "150.0"
+
+    HalfBrokenRowsApi.rows = [
+        *ACTIVITIES,
+        {"uid": "a4", "type": "bottle", "startMillis": millis(12, 0), "endMillis": millis(12, 10),
+         "amount": 30, "amountUnit": "ml"},
+    ]
+    HalfBrokenRowsApi.broken = True
+    await _refresh(entry, hass)
+
+    assert entry.runtime_data.coordinator.last_update_success is True
+    # The readable child got the new row; the unreadable one keeps what it had.
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "180.0"
+    assert hass.states.get("sensor.oren_bottle_volume_today").state == "150.0"
 
 
 async def test_a_failed_profile_read_keeps_the_held_baby(hass, monkeypatch):
@@ -612,10 +665,12 @@ async def test_a_baby_that_appears_later_gets_entities(hass, monkeypatch):
     GrowingApi.babies = [dict(ADAM), dict(OREN)]
     await _refresh(entry, hass)
 
-    assert hass.states.get("sensor.oren_age_months") is not None
-    assert hass.states.get("binary_sensor.oren_sleeping_now") is not None
+    # Registered *and* served: a state that stayed unavailable would pass an
+    # existence check.
+    assert hass.states.get("sensor.oren_age_months").state != "unavailable"
+    assert hass.states.get("binary_sensor.oren_sleeping_now").state != "unavailable"
     # The baby that was there all along keeps its entities.
-    assert hass.states.get("sensor.adam_bottle_volume_today") is not None
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
 
 
 async def test_the_options_flow_can_fix_a_stale_selection(hass, monkeypatch):
