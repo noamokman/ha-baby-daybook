@@ -1,0 +1,99 @@
+"""The Baby Daybook Home Assistant integration."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import timedelta
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+from .api import BabyDaybookApi, BabyDaybookAuthError, BabyDaybookError, BabyDaybookSession
+from .const import (
+    CONF_BABIES,
+    CONF_NAP_COUNT,
+    CONF_POLL_INTERVAL,
+    CONF_REFRESH_TOKEN,
+    CONF_USER_ID,
+    DEFAULT_POLL_INTERVAL,
+    DOMAIN,
+)
+from .coordinator import BabyDaybookCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+@dataclass(slots=True)
+class BabyDaybookRuntimeData:
+    """What ``entry.runtime_data`` holds."""
+
+    api: BabyDaybookApi
+    session: BabyDaybookSession
+    coordinator: BabyDaybookCoordinator
+
+
+type BabyDaybookConfigEntry = ConfigEntry[BabyDaybookRuntimeData]
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
+    """Set up Baby Daybook from a config entry."""
+    session = BabyDaybookSession(
+        entry.data[CONF_REFRESH_TOKEN], user_id=str(entry.data.get(CONF_USER_ID, ""))
+    )
+    websession = async_get_clientsession(hass)
+
+    def _persist_refresh_token(updated: BabyDaybookSession) -> None:
+        """The refresh token rotates on every refresh; keep the entry current."""
+        if updated.refresh_token == entry.data.get(CONF_REFRESH_TOKEN):
+            return
+        hass.config_entries.async_update_entry(
+            entry,
+            data={**entry.data, CONF_REFRESH_TOKEN: updated.refresh_token},
+        )
+
+    api = BabyDaybookApi(websession, on_token_refreshed=_persist_refresh_token)
+
+    options = entry.options or {}
+    coordinator = BabyDaybookCoordinator(
+        hass,
+        api=api,
+        session=session,
+        baby_uids=list(entry.data.get(CONF_BABIES, [])),
+        nap_count_override=options.get(CONF_NAP_COUNT),
+        update_interval=timedelta(
+            seconds=int(options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL))
+        ),
+    )
+
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryAuthFailed:
+        raise
+    except BabyDaybookAuthError as err:  # pragma: no cover - first refresh wraps it
+        raise ConfigEntryAuthFailed(str(err)) from err
+    except BabyDaybookError as err:
+        raise ConfigEntryNotReady(str(err)) from err
+
+    entry.runtime_data = BabyDaybookRuntimeData(api=api, session=session, coordinator=coordinator)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
+    """Unload a config entry."""
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def _async_update_listener(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> None:
+    """Reload the entry when options change (poll interval, nap count, babies)."""
+    await hass.config_entries.async_reload(entry.entry_id)

@@ -1,0 +1,123 @@
+"""Diagnostics: the raw rows and the prediction input/output, secrets redacted."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.components.diagnostics import async_redact_data
+from homeassistant.core import HomeAssistant
+
+from . import BabyDaybookConfigEntry
+from .api import account_email_redacted
+from .const import CONF_EMAIL
+
+TO_REDACT = {
+    "email",
+    "password",
+    "refresh_token",
+    "refreshToken",
+    "id_token",
+    "idToken",
+    "access_token",
+    "accessToken",
+    "token",
+    "apiKey",
+    "userUid",
+    "user_id",
+    "babyUid",
+    "uid",
+}
+
+
+async def async_get_config_entry_diagnostics(
+    hass: HomeAssistant, entry: BabyDaybookConfigEntry
+) -> dict[str, Any]:
+    """Return diagnostics for a config entry."""
+    runtime = entry.runtime_data
+    coordinator = runtime.coordinator
+    data = coordinator.data
+
+    babies: list[dict[str, Any]] = []
+    for uid, baby in (data.babies if data else {}).items():
+        summary = baby.summary
+        prediction_input = None
+        if summary is not None:
+            prediction_input = {
+                "birthdayMillis": baby.profile.get("birthdayMillis"),
+                "expectedBirthdayMillis": baby.profile.get("expectedBirthdayMillis"),
+                "isPremature": baby.profile.get("isPremature"),
+                "sleepPredictionNapCount": baby.profile.get("sleepPredictionNapCount"),
+                "nap_count_override": coordinator.nap_count_override,
+                "activities": [
+                    {
+                        "type": activity.get("type"),
+                        "startMillis": activity.get("startMillis"),
+                        "endMillis": activity.get("endMillis"),
+                        "deleted": activity.get("deleted"),
+                    }
+                    for activity in baby.activities[-50:]
+                ],
+            }
+        babies.append(
+            {
+                "baby_uid": uid,
+                "profile": baby.profile,
+                "activity_count": len(baby.activities),
+                "last_seen_millis": baby.last_seen_millis,
+                "metadata_fetched_at": baby.metadata_fetched_at.isoformat()
+                if baby.metadata_fetched_at
+                else None,
+                "prediction_input": prediction_input,
+                "prediction_output": summary.prediction if summary else None,
+                "prediction_error": summary.prediction_error if summary else None,
+                "summary": _summary_as_dict(summary),
+                "recent_activities": baby.activities[-20:],
+                "growth": baby.growth[-5:],
+            }
+        )
+
+    return {
+        "entry": {
+            "title": account_email_redacted(str(entry.title or "")),
+            "email": account_email_redacted(
+                str(entry.data.get(CONF_EMAIL) or entry.title or "")
+            ),
+            "selected_babies": entry.data.get("babies", []),
+            "options": entry.options,
+            "poll_interval_seconds": int(
+                coordinator.update_interval.total_seconds() if coordinator.update_interval else 0
+            ),
+            "token_expires_at": runtime.session.expires_at,
+            "has_refresh_token": bool(runtime.session.refresh_token),
+        },
+        "babies": async_redact_data(babies, TO_REDACT),
+    }
+
+
+def _summary_as_dict(summary: Any) -> dict[str, Any] | None:
+    if summary is None:
+        return None
+    return {
+        "age_months": summary.age_months,
+        "age_days": summary.age_days,
+        "sleeping_now": summary.sleeping_now,
+        "asleep_since": summary.asleep_since.isoformat() if summary.asleep_since else None,
+        "sleep_kind": summary.sleep_kind,
+        "last_sleep_started": (
+            summary.last_sleep_started.isoformat() if summary.last_sleep_started else None
+        ),
+        "last_sleep_duration_minutes": summary.last_sleep_duration_minutes,
+        "sleep_today_hours": summary.sleep_today_hours,
+        "naps_today": summary.naps_today,
+        "next_nap_start": summary.next_nap_start.isoformat() if summary.next_nap_start else None,
+        "next_nap_end": summary.next_nap_end.isoformat() if summary.next_nap_end else None,
+        "predicted_bedtime": (
+            summary.predicted_bedtime.isoformat() if summary.predicted_bedtime else None
+        ),
+        "predicted_morning_wake_up": (
+            summary.predicted_morning_wake_up.isoformat()
+            if summary.predicted_morning_wake_up
+            else None
+        ),
+        "prediction_available": summary.prediction_available,
+    }

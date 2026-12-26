@@ -1,0 +1,188 @@
+"""Coordinator: one poll loop per account, one device per baby."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
+
+from . import summary as summary_module
+from .api import (
+    BabyDaybookApi,
+    BabyDaybookAuthError,
+    BabyDaybookConnectionError,
+    BabyDaybookError,
+    BabyDaybookSession,
+    baby_document_id,
+)
+from .const import (
+    BACKFILL_DAYS,
+    COLLECTION_DAILY_NOTES,
+    COLLECTION_TEETHING,
+    DEFAULT_POLL_INTERVAL,
+    DOMAIN,
+    QUERY_PAGE_SIZE,
+)
+from .summary import BabySummary
+
+_LOGGER = logging.getLogger(__name__)
+
+# Growth/teeth/notes change rarely; re-reading them every poll would burn the
+# Firestore daily read quota for nothing.
+METADATA_REFRESH_SECONDS = 600
+
+
+@dataclass(slots=True)
+class BabyData:
+    """Everything the coordinator knows about one baby."""
+
+    uid: str
+    profile: dict[str, Any] = field(default_factory=dict)
+    activities: list[dict[str, Any]] = field(default_factory=list)
+    growth: list[dict[str, Any]] = field(default_factory=list)
+    teeth: list[dict[str, Any]] = field(default_factory=list)
+    daily_notes: list[dict[str, Any]] = field(default_factory=list)
+    last_seen_millis: int = 0
+    metadata_fetched_at: datetime | None = None
+    summary: BabySummary | None = None
+
+    @property
+    def name(self) -> str:
+        return str(self.profile.get("name") or "Baby")
+
+
+@dataclass(slots=True)
+class BabyDaybookData:
+    """Coordinator payload: every selected baby of one account."""
+
+    babies: dict[str, BabyData] = field(default_factory=dict)
+
+    def get(self, uid: str) -> BabyData | None:
+        return self.babies.get(uid)
+
+
+class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
+    """Polls the Baby Daybook backend for one account."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        *,
+        api: BabyDaybookApi,
+        session: BabyDaybookSession,
+        baby_uids: list[str] | None = None,
+        nap_count_override: int | None = None,
+        update_interval: timedelta | None = None,
+    ) -> None:
+        self.api = api
+        self.session = session
+        self.baby_uids = list(baby_uids or [])
+        self.nap_count_override = nap_count_override
+        self.select_all_babies = not self.baby_uids
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN} ({session.user_id})",
+            update_interval=update_interval or timedelta(seconds=DEFAULT_POLL_INTERVAL),
+        )
+        self.data = BabyDaybookData()
+
+    # ------------------------------------------------------------------
+    async def _async_update_data(self) -> BabyDaybookData:
+        try:
+            return await self._async_fetch()
+        except BabyDaybookAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except BabyDaybookConnectionError as err:
+            raise UpdateFailed(str(err)) from err
+        except BabyDaybookError as err:
+            raise UpdateFailed(str(err)) from err
+
+    async def _async_fetch(self) -> BabyDaybookData:
+        now = dt_util.now()
+        tz = dt_util.DEFAULT_TIME_ZONE
+        babies = await self.api.async_list_babies(self.session)
+        if not babies:
+            raise UpdateFailed("The Baby Daybook account has no babies")
+
+        selected = [
+            baby for baby in babies if self.select_all_babies or str(baby.get("uid")) in self.baby_uids
+        ]
+        if not selected:
+            selected = babies
+
+        data = BabyDaybookData()
+        for profile in selected:
+            uid = str(profile.get("uid"))
+            baby = data.babies.get(uid) or BabyData(uid=uid)
+            baby.profile = profile
+            await self._async_refresh_activities(baby, now)
+            await self._async_refresh_metadata(baby, now)
+            baby.summary = summary_module.build_summary(
+                profile,
+                activities=baby.activities,
+                growth=baby.growth,
+                teeth=baby.teeth,
+                daily_notes=baby.daily_notes,
+                now=now,
+                tz=tz,
+                nap_count_override=self.nap_count_override,
+            )
+            data.babies[uid] = baby
+        return data
+
+    async def _async_refresh_activities(self, baby: BabyData, now: datetime) -> None:
+        """Backfill once, then only fetch rows newer than the newest we hold."""
+        if baby.last_seen_millis == 0:
+            since = int((now - timedelta(days=BACKFILL_DAYS)).timestamp() * 1000)
+        else:
+            since = baby.last_seen_millis
+
+        rows = await self.api.async_list_activities_since(
+            self.session, baby.uid, since, limit=QUERY_PAGE_SIZE
+        )
+        if not rows:
+            return
+
+        # Rows are re-read from the newest start onwards (see the cursor note
+        # below), so an existing uid must be REPLACED, not skipped: a timer that
+        # was running when it first arrived gets its endMillis in a later poll.
+        index = {str(activity.get("uid")): position for position, activity in enumerate(baby.activities)}
+        for row in rows:
+            key = str(row.get("uid"))
+            if key in index:
+                baby.activities[index[key]] = row
+            else:
+                index[key] = len(baby.activities)
+                baby.activities.append(row)
+        baby.activities.sort(key=lambda activity: activity.get("startMillis") or 0)
+
+        newest = max((int(row.get("startMillis") or 0) for row in rows), default=0)
+        # The cursor is the newest START (minus a millisecond): the query is
+        # `startMillis > cursor`, so re-reading that row next poll is how a
+        # running timer picks up its end.
+        if newest:
+            baby.last_seen_millis = newest - 1
+
+    async def _async_refresh_metadata(self, baby: BabyData, now: datetime) -> None:
+        fetched = baby.metadata_fetched_at
+        if fetched is not None and (now - fetched).total_seconds() < METADATA_REFRESH_SECONDS:
+            return
+        parent = f"babyData/{baby_document_id(baby.uid)}"
+        baby.growth = await self.api.async_list_growth(self.session, baby.uid)
+        for collection, target in (
+            (COLLECTION_TEETHING, "teeth"),
+            (COLLECTION_DAILY_NOTES, "daily_notes"),
+        ):
+            documents = await self.api.async_list_collection(self.session, f"{parent}/{collection}")
+            setattr(baby, target, [document["data"] for document in documents])
+        baby.metadata_fetched_at = now
+
+
+__all__ = ["BabyData", "BabyDaybookCoordinator", "BabyDaybookData"]

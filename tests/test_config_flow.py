@@ -1,0 +1,186 @@
+"""The config flow: credentials, baby selection, reauth, options."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from homeassistant import config_entries
+from homeassistant.data_entry_flow import FlowResultType
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.baby_daybook.const import (
+    CONF_BABIES,
+    CONF_EMAIL,
+    CONF_NAP_COUNT,
+    CONF_PASSWORD,
+    CONF_POLL_INTERVAL,
+    CONF_REFRESH_TOKEN,
+    CONF_USER_ID,
+    DOMAIN,
+)
+
+ADAM = {"uid": "adam0001", "name": "Adam", "birthdayMillis": 1754262000000}
+OREN = {"uid": "oren0002", "name": "Oren", "birthdayMillis": 1767225600000}
+
+
+class FakeSession:
+    def __init__(self, user_id: str = "user-123") -> None:
+        self.user_id = user_id
+        self.refresh_token = "fresh-refresh-token"
+        self.id_token = "id-token"
+        self.expires_at = 0.0
+
+
+def _fake_fetch(babies: list[dict[str, Any]]):
+    async def _fetch(hass, email, password):
+        if password == "wrong":
+            from custom_components.baby_daybook.api import BabyDaybookAuthError
+
+            raise BabyDaybookAuthError("Incorrect email or password")
+        return {"session": FakeSession()}, [dict(baby) for baby in babies]
+
+    return _fetch
+
+
+@pytest.fixture(name="fetch_babies")
+def fetch_babies_fixture(monkeypatch):
+    def _install(babies):
+        monkeypatch.setattr(
+            "custom_components.baby_daybook.config_flow._async_fetch_babies",
+            _fake_fetch(babies),
+        )
+
+    return _install
+
+
+async def test_user_flow_with_a_single_baby_creates_the_entry(hass, fetch_babies):
+    fetch_babies([ADAM])
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_EMAIL: "noam@example.com", CONF_PASSWORD: "secret"},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "noam@example.com"
+    assert result["data"][CONF_REFRESH_TOKEN] == "fresh-refresh-token"
+    assert result["data"][CONF_BABIES] == ["adam0001"]
+    assert CONF_PASSWORD not in result["data"]
+
+
+async def test_user_flow_asks_which_baby_when_there_are_several(hass, fetch_babies):
+    fetch_babies([ADAM, OREN])
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: "noam@example.com", CONF_PASSWORD: "secret"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "babies"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_BABIES: ["oren0002"]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_BABIES] == ["oren0002"]
+
+
+async def test_invalid_credentials_show_an_error(hass, fetch_babies):
+    fetch_babies([ADAM])
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: "noam@example.com", CONF_PASSWORD: "wrong"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_auth"}
+
+
+async def test_account_without_babies_is_rejected(hass, fetch_babies):
+    fetch_babies([])
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: "noam@example.com", CONF_PASSWORD: "secret"}
+    )
+    assert result["errors"] == {"base": "no_babies"}
+
+
+async def test_second_entry_for_the_same_account_aborts(hass, fetch_babies):
+    fetch_babies([ADAM])
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user-123",
+        data={CONF_EMAIL: "noam@example.com", CONF_REFRESH_TOKEN: "r", CONF_USER_ID: "user-123",
+              CONF_BABIES: ["adam0001"]},
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: "noam@example.com", CONF_PASSWORD: "secret"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+async def test_reauth_updates_the_refresh_token(hass, fetch_babies):
+    fetch_babies([ADAM])
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user-123",
+        data={CONF_EMAIL: "noam@example.com", CONF_REFRESH_TOKEN: "stale", CONF_USER_ID: "user-123",
+              CONF_BABIES: ["adam0001"]},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_REAUTH, "entry_id": entry.entry_id},
+        data=entry.data,
+    )
+    assert result["step_id"] == "reauth_confirm"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: "noam@example.com", CONF_PASSWORD: "secret"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_REFRESH_TOKEN] == "fresh-refresh-token"
+
+
+async def test_reauth_rejects_a_bad_password(hass, fetch_babies):
+    fetch_babies([ADAM])
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user-123",
+        data={CONF_EMAIL: "noam@example.com", CONF_REFRESH_TOKEN: "stale", CONF_USER_ID: "user-123"},
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_REAUTH, "entry_id": entry.entry_id},
+        data=entry.data,
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: "noam@example.com", CONF_PASSWORD: "wrong"}
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+
+
+async def test_options_flow_stores_interval_and_nap_count(hass):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user-123",
+        data={CONF_EMAIL: "noam@example.com", CONF_REFRESH_TOKEN: "r", CONF_USER_ID: "user-123",
+              CONF_BABIES: ["adam0001"]},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_POLL_INTERVAL: 120, CONF_NAP_COUNT: 2}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_POLL_INTERVAL] == 120
+    assert entry.options[CONF_NAP_COUNT] == 2

@@ -1,0 +1,3377 @@
+{
+  "generatedBy": "tools/golden/generate-golden.mjs",
+  "sdk": "@kamilio/baby-daybook-sdk@unknown",
+  "timeZone": "Asia/Jerusalem",
+  "cases": [
+    {
+      "name": "adam-no-recorded-naps",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1754254800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [],
+        "day": 1798281000000,
+        "now": 1798281000000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1798279200000,
+            "endMillis": 1798289100000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1798304400000,
+            "endMillis": 1798346700000
+          }
+        ]
+      }
+    },
+    {
+      "name": "adam-recorded-1220-1410",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1754254800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1798280400000,
+            "endMillis": 1798287000000
+          }
+        ],
+        "day": 1798281000000,
+        "now": 1798281000000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "recorded",
+            "startMillis": 1798280400000,
+            "endMillis": 1798287000000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1798302300000,
+            "endMillis": 1798344600000
+          }
+        ]
+      }
+    },
+    {
+      "name": "adam-recorded-1140-1325",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1754254800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1798278000000,
+            "endMillis": 1798284300000
+          }
+        ],
+        "day": 1798281000000,
+        "now": 1798281000000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "recorded",
+            "startMillis": 1798278000000,
+            "endMillis": 1798284300000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1798299600000,
+            "endMillis": 1798341900000
+          }
+        ]
+      }
+    },
+    {
+      "name": "adam-in-progress-1205",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1754254800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1798279500000
+          }
+        ],
+        "day": 1798281000000,
+        "now": 1798281000000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "inProgress",
+            "startMillis": 1798279500000,
+            "endMillis": 1798289400000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1798304700000,
+            "endMillis": 1798347000000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age2-nap4-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1776200400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 4
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 2,
+        "sampleSchedule": {
+          "ageMonths": 2,
+          "napCount": 4,
+          "naps": [
+            {
+              "start": {
+                "hour": 9,
+                "minute": 15
+              },
+              "end": {
+                "hour": 10,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 13,
+                "minute": 30
+              }
+            },
+            {
+              "start": {
+                "hour": 15,
+                "minute": 0
+              },
+              "end": {
+                "hour": 16,
+                "minute": 30
+              }
+            },
+            {
+              "start": {
+                "hour": 18,
+                "minute": 0
+              },
+              "end": {
+                "hour": 18,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 20,
+              "minute": 15
+            },
+            "end": {
+              "hour": 8,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 45,
+              "maximumMinutes": 105
+            },
+            "nap": {
+              "minimumMinutes": 20,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 270,
+              "maximumMinutes": 330
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 840,
+              "maximumMinutes": 1020
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781504100000,
+            "endMillis": 1781509500000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781514000000,
+            "endMillis": 1781519400000,
+            "number": 2
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781524800000,
+            "endMillis": 1781530200000,
+            "number": 3
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781535600000,
+            "endMillis": 1781537400000,
+            "number": 4
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781543700000,
+            "endMillis": 1781586000000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age2-nap5-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1776200400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 5
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 2,
+        "sampleSchedule": {
+          "ageMonths": 2,
+          "napCount": 5,
+          "naps": [
+            {
+              "start": {
+                "hour": 9,
+                "minute": 15
+              },
+              "end": {
+                "hour": 10,
+                "minute": 15
+              }
+            },
+            {
+              "start": {
+                "hour": 11,
+                "minute": 30
+              },
+              "end": {
+                "hour": 12,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 14,
+                "minute": 0
+              },
+              "end": {
+                "hour": 15,
+                "minute": 15
+              }
+            },
+            {
+              "start": {
+                "hour": 16,
+                "minute": 30
+              },
+              "end": {
+                "hour": 17,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 19,
+                "minute": 15
+              },
+              "end": {
+                "hour": 19,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 21,
+              "minute": 30
+            },
+            "end": {
+              "hour": 8,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 45,
+              "maximumMinutes": 105
+            },
+            "nap": {
+              "minimumMinutes": 20,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 270,
+              "maximumMinutes": 330
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 840,
+              "maximumMinutes": 1020
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781504100000,
+            "endMillis": 1781507700000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781512200000,
+            "endMillis": 1781516700000,
+            "number": 2
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781521200000,
+            "endMillis": 1781525700000,
+            "number": 3
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781530200000,
+            "endMillis": 1781534700000,
+            "number": 4
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781540100000,
+            "endMillis": 1781541900000,
+            "number": 5
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781548200000,
+            "endMillis": 1781586000000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age2-nap6-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1776200400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 6
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 2,
+        "sampleSchedule": {
+          "ageMonths": 2,
+          "napCount": 6,
+          "naps": [
+            {
+              "start": {
+                "hour": 7,
+                "minute": 5
+              },
+              "end": {
+                "hour": 8,
+                "minute": 0
+              }
+            },
+            {
+              "start": {
+                "hour": 9,
+                "minute": 5
+              },
+              "end": {
+                "hour": 10,
+                "minute": 0
+              }
+            },
+            {
+              "start": {
+                "hour": 11,
+                "minute": 10
+              },
+              "end": {
+                "hour": 12,
+                "minute": 5
+              }
+            },
+            {
+              "start": {
+                "hour": 13,
+                "minute": 20
+              },
+              "end": {
+                "hour": 14,
+                "minute": 15
+              }
+            },
+            {
+              "start": {
+                "hour": 15,
+                "minute": 30
+              },
+              "end": {
+                "hour": 16,
+                "minute": 25
+              }
+            },
+            {
+              "start": {
+                "hour": 17,
+                "minute": 50
+              },
+              "end": {
+                "hour": 18,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 20,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 45,
+              "maximumMinutes": 105
+            },
+            "nap": {
+              "minimumMinutes": 20,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 270,
+              "maximumMinutes": 330
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 840,
+              "maximumMinutes": 1020
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781496300000,
+            "endMillis": 1781499600000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781503500000,
+            "endMillis": 1781506800000,
+            "number": 2
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781511000000,
+            "endMillis": 1781514300000,
+            "number": 3
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781518800000,
+            "endMillis": 1781522100000,
+            "number": 4
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781526600000,
+            "endMillis": 1781529900000,
+            "number": 5
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781535000000,
+            "endMillis": 1781537400000,
+            "number": 6
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781542800000,
+            "endMillis": 1781578800000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age2-nap1-nearest",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1776200400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 2,
+        "sampleSchedule": {
+          "ageMonths": 4,
+          "napCount": 3,
+          "naps": [
+            {
+              "start": {
+                "hour": 8,
+                "minute": 15
+              },
+              "end": {
+                "hour": 9,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 11,
+                "minute": 45
+              },
+              "end": {
+                "hour": 13,
+                "minute": 15
+              }
+            },
+            {
+              "start": {
+                "hour": 15,
+                "minute": 30
+              },
+              "end": {
+                "hour": 16,
+                "minute": 0
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 18,
+              "minute": 30
+            },
+            "end": {
+              "hour": 6,
+              "minute": 30
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 90,
+              "maximumMinutes": 150
+            },
+            "nap": {
+              "minimumMinutes": 20,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 210,
+              "maximumMinutes": 270
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 840,
+              "maximumMinutes": 1020
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781500500000,
+            "endMillis": 1781505900000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781513100000,
+            "endMillis": 1781518500000,
+            "number": 2
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781526600000,
+            "endMillis": 1781528400000,
+            "number": 3
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781537400000,
+            "endMillis": 1781580600000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age4-nap3-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1771106400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 3
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 4,
+        "sampleSchedule": {
+          "ageMonths": 4,
+          "napCount": 3,
+          "naps": [
+            {
+              "start": {
+                "hour": 8,
+                "minute": 15
+              },
+              "end": {
+                "hour": 9,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 11,
+                "minute": 45
+              },
+              "end": {
+                "hour": 13,
+                "minute": 15
+              }
+            },
+            {
+              "start": {
+                "hour": 15,
+                "minute": 30
+              },
+              "end": {
+                "hour": 16,
+                "minute": 0
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 18,
+              "minute": 30
+            },
+            "end": {
+              "hour": 6,
+              "minute": 30
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 90,
+              "maximumMinutes": 150
+            },
+            "nap": {
+              "minimumMinutes": 20,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 210,
+              "maximumMinutes": 270
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 840,
+              "maximumMinutes": 1020
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781500500000,
+            "endMillis": 1781505900000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781513100000,
+            "endMillis": 1781518500000,
+            "number": 2
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781526600000,
+            "endMillis": 1781528400000,
+            "number": 3
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781537400000,
+            "endMillis": 1781580600000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age5-nap4-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1768428000000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 4
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 5,
+        "sampleSchedule": {
+          "ageMonths": 5,
+          "napCount": 4,
+          "naps": [
+            {
+              "start": {
+                "hour": 8,
+                "minute": 30
+              },
+              "end": {
+                "hour": 9,
+                "minute": 15
+              }
+            },
+            {
+              "start": {
+                "hour": 11,
+                "minute": 0
+              },
+              "end": {
+                "hour": 12,
+                "minute": 0
+              }
+            },
+            {
+              "start": {
+                "hour": 14,
+                "minute": 0
+              },
+              "end": {
+                "hour": 15,
+                "minute": 0
+              }
+            },
+            {
+              "start": {
+                "hour": 17,
+                "minute": 0
+              },
+              "end": {
+                "hour": 17,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 45
+            },
+            "end": {
+              "hour": 7,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 90,
+              "maximumMinutes": 150
+            },
+            "nap": {
+              "minimumMinutes": 30,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 180,
+              "maximumMinutes": 240
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 780,
+              "maximumMinutes": 960
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781501400000,
+            "endMillis": 1781504100000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781510400000,
+            "endMillis": 1781514000000,
+            "number": 2
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781521200000,
+            "endMillis": 1781524800000,
+            "number": 3
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781532000000,
+            "endMillis": 1781533800000,
+            "number": 4
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781541900000,
+            "endMillis": 1781582400000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age7-nap2-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1763157600000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 2
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 7,
+        "sampleSchedule": {
+          "ageMonths": 7,
+          "napCount": 2,
+          "naps": [
+            {
+              "start": {
+                "hour": 9,
+                "minute": 15
+              },
+              "end": {
+                "hour": 10,
+                "minute": 30
+              }
+            },
+            {
+              "start": {
+                "hour": 13,
+                "minute": 30
+              },
+              "end": {
+                "hour": 15,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 18,
+              "minute": 45
+            },
+            "end": {
+              "hour": 6,
+              "minute": 30
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 150,
+              "maximumMinutes": 210
+            },
+            "nap": {
+              "minimumMinutes": 30,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 150,
+              "maximumMinutes": 210
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 780,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781504100000,
+            "endMillis": 1781508600000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781519400000,
+            "endMillis": 1781526600000,
+            "number": 2
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781538300000,
+            "endMillis": 1781580600000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age7-nap3-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1763157600000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 3
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 7,
+        "sampleSchedule": {
+          "ageMonths": 7,
+          "napCount": 3,
+          "naps": [
+            {
+              "start": {
+                "hour": 8,
+                "minute": 30
+              },
+              "end": {
+                "hour": 9,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 12,
+                "minute": 15
+              },
+              "end": {
+                "hour": 13,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 16,
+                "minute": 15
+              },
+              "end": {
+                "hour": 16,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 45
+            },
+            "end": {
+              "hour": 6,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nap": {
+              "minimumMinutes": 30,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 150,
+              "maximumMinutes": 210
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 780,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781501400000,
+            "endMillis": 1781505900000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781514900000,
+            "endMillis": 1781520300000,
+            "number": 2
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781529300000,
+            "endMillis": 1781531100000,
+            "number": 3
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781541900000,
+            "endMillis": 1781578800000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age7-nap3-in-progress-second",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1763157600000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 3
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1781504400000,
+            "endMillis": 1781509200000
+          },
+          {
+            "type": "sleeping",
+            "startMillis": 1781514060000
+          }
+        ],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 7,
+        "sampleSchedule": {
+          "ageMonths": 7,
+          "napCount": 3,
+          "naps": [
+            {
+              "start": {
+                "hour": 8,
+                "minute": 30
+              },
+              "end": {
+                "hour": 9,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 12,
+                "minute": 15
+              },
+              "end": {
+                "hour": 13,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 16,
+                "minute": 15
+              },
+              "end": {
+                "hour": 16,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 45
+            },
+            "end": {
+              "hour": 6,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nap": {
+              "minimumMinutes": 30,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 150,
+              "maximumMinutes": 210
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 780,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "recorded",
+            "startMillis": 1781504400000,
+            "endMillis": 1781509200000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781518200000,
+            "endMillis": 1781523600000,
+            "number": 2
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781532600000,
+            "endMillis": 1781534400000,
+            "number": 3
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781545200000,
+            "endMillis": 1781582100000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age12-nap2-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1749934800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 2
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 12,
+        "sampleSchedule": {
+          "ageMonths": 12,
+          "napCount": 2,
+          "naps": [
+            {
+              "start": {
+                "hour": 9,
+                "minute": 15
+              },
+              "end": {
+                "hour": 10,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 14,
+                "minute": 15
+              },
+              "end": {
+                "hour": 15,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 15
+            },
+            "end": {
+              "hour": 6,
+              "minute": 15
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 180,
+              "maximumMinutes": 240
+            },
+            "nap": {
+              "minimumMinutes": 30,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 780,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781504100000,
+            "endMillis": 1781509500000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781522100000,
+            "endMillis": 1781526600000,
+            "number": 2
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781540100000,
+            "endMillis": 1781579700000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age12-nap2-both-recorded",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1749934800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 2
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1781503500000,
+            "endMillis": 1781508900000
+          },
+          {
+            "type": "sleeping",
+            "startMillis": 1781517000000,
+            "endMillis": 1781521860000
+          }
+        ],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 12,
+        "sampleSchedule": {
+          "ageMonths": 12,
+          "napCount": 2,
+          "naps": [
+            {
+              "start": {
+                "hour": 9,
+                "minute": 15
+              },
+              "end": {
+                "hour": 10,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 14,
+                "minute": 15
+              },
+              "end": {
+                "hour": 15,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 15
+            },
+            "end": {
+              "hour": 6,
+              "minute": 15
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 180,
+              "maximumMinutes": 240
+            },
+            "nap": {
+              "minimumMinutes": 30,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 780,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "recorded",
+            "startMillis": 1781503500000,
+            "endMillis": 1781508900000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781521500000,
+            "endMillis": 1781526000000,
+            "number": 2
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781539500000,
+            "endMillis": 1781579100000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age12-nap2-first-recorded",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1749934800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 2
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1781503500000,
+            "endMillis": 1781508900000
+          }
+        ],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 12,
+        "sampleSchedule": {
+          "ageMonths": 12,
+          "napCount": 2,
+          "naps": [
+            {
+              "start": {
+                "hour": 9,
+                "minute": 15
+              },
+              "end": {
+                "hour": 10,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 14,
+                "minute": 15
+              },
+              "end": {
+                "hour": 15,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 15
+            },
+            "end": {
+              "hour": 6,
+              "minute": 15
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 180,
+              "maximumMinutes": 240
+            },
+            "nap": {
+              "minimumMinutes": 30,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 780,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "recorded",
+            "startMillis": 1781503500000,
+            "endMillis": 1781508900000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781521500000,
+            "endMillis": 1781526000000,
+            "number": 2
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781539500000,
+            "endMillis": 1781579100000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age16-nap1-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1739570400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781514000000,
+            "endMillis": 1781523900000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781539200000,
+            "endMillis": 1781581500000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age16-nap2-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1739570400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 2
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 2,
+          "naps": [
+            {
+              "start": {
+                "hour": 9,
+                "minute": 45
+              },
+              "end": {
+                "hour": 10,
+                "minute": 45
+              }
+            },
+            {
+              "start": {
+                "hour": 14,
+                "minute": 15
+              },
+              "end": {
+                "hour": 15,
+                "minute": 50
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 45
+            },
+            "end": {
+              "hour": 6,
+              "minute": 30
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 180,
+              "maximumMinutes": 240
+            },
+            "nap": {
+              "minimumMinutes": 30,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781505900000,
+            "endMillis": 1781509500000,
+            "number": 1
+          },
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781522100000,
+            "endMillis": 1781527800000,
+            "number": 2
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781541900000,
+            "endMillis": 1781580600000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age18-nap1-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1734213600000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 18,
+        "sampleSchedule": {
+          "ageMonths": 18,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 10
+              },
+              "end": {
+                "hour": 14,
+                "minute": 40
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 30
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 840
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781514600000,
+            "endMillis": 1781523600000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781539200000,
+            "endMillis": 1781580600000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age23-nap1-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1720990800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 23,
+        "sampleSchedule": {
+          "ageMonths": 23,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 15
+              },
+              "end": {
+                "hour": 14,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 15
+            },
+            "end": {
+              "hour": 6,
+              "minute": 30
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 840
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781514900000,
+            "endMillis": 1781523000000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781540100000,
+            "endMillis": 1781580600000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age23-nap1-early-recorded",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1720990800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1781510580000,
+            "endMillis": 1781514840000
+          }
+        ],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 23,
+        "sampleSchedule": {
+          "ageMonths": 23,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 15
+              },
+              "end": {
+                "hour": 14,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 15
+            },
+            "end": {
+              "hour": 6,
+              "minute": 30
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 840
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "recorded",
+            "startMillis": 1781510580000,
+            "endMillis": 1781514840000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781532000000,
+            "endMillis": 1781572500000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age24-nap1-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1718398800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 24,
+        "sampleSchedule": {
+          "ageMonths": 24,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 90,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 90,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 660,
+              "maximumMinutes": 840
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781514000000,
+            "endMillis": 1781523000000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781539200000,
+            "endMillis": 1781578800000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age30-nap1-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1702591200000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 30,
+        "sampleSchedule": {
+          "ageMonths": 24,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 90,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 90,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 660,
+              "maximumMinutes": 840
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781514000000,
+            "endMillis": 1781523000000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781539200000,
+            "endMillis": 1781578800000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age30-nap0-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1702591200000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 0
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 30,
+        "sampleSchedule": {
+          "ageMonths": 24,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 30
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 90,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 90,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 660,
+              "maximumMinutes": 840
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781514000000,
+            "endMillis": 1781523000000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781539200000,
+            "endMillis": 1781578800000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age36-nap0-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1686776400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 0
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 36,
+        "sampleSchedule": {
+          "ageMonths": 36,
+          "napCount": 0,
+          "naps": [],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 7,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 0,
+              "maximumMinutes": 0
+            },
+            "nap": {
+              "minimumMinutes": 0,
+              "maximumMinutes": 0
+            },
+            "totalNap": {
+              "minimumMinutes": 0,
+              "maximumMinutes": 0
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 780
+            },
+            "totalSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 780
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781539200000,
+            "endMillis": 1781582400000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age36-nap1-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1686776400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 36,
+        "sampleSchedule": {
+          "ageMonths": 36,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 0
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 20,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 300,
+              "maximumMinutes": 420
+            },
+            "nap": {
+              "minimumMinutes": 60,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 60,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 780
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781514000000,
+            "endMillis": 1781521200000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781542800000,
+            "endMillis": 1781578800000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age48-nap1-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1655240400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 48,
+        "sampleSchedule": {
+          "ageMonths": 48,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 13,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 0
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 30
+            },
+            "end": {
+              "hour": 6,
+              "minute": 30
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 300,
+              "maximumMinutes": 420
+            },
+            "nap": {
+              "minimumMinutes": 60,
+              "maximumMinutes": 120
+            },
+            "totalNap": {
+              "minimumMinutes": 60,
+              "maximumMinutes": 120
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 780
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781517600000,
+            "endMillis": 1781521200000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781541000000,
+            "endMillis": 1781580600000
+          }
+        ]
+      }
+    },
+    {
+      "name": "age59-nap0-none",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1626296400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 0
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 59,
+        "sampleSchedule": {
+          "ageMonths": 48,
+          "napCount": 0,
+          "naps": [],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 7,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 0,
+              "maximumMinutes": 0
+            },
+            "nap": {
+              "minimumMinutes": 0,
+              "maximumMinutes": 0
+            },
+            "totalNap": {
+              "minimumMinutes": 0,
+              "maximumMinutes": 0
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 780
+            },
+            "totalSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 780
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781539200000,
+            "endMillis": 1781582400000
+          }
+        ]
+      }
+    },
+    {
+      "name": "adam-deleted-and-yesterday",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1754254800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1798275600000,
+            "endMillis": 1798279200000,
+            "deleted": true
+          },
+          {
+            "type": "sleeping",
+            "startMillis": 1798192800000,
+            "endMillis": 1798200000000
+          }
+        ],
+        "day": 1798281000000,
+        "now": 1798281000000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1798279200000,
+            "endMillis": 1798289100000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1798304400000,
+            "endMillis": 1798346700000
+          }
+        ]
+      }
+    },
+    {
+      "name": "adam-future-start-ignored",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1754254800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1798280400000,
+            "endMillis": 1798287000000
+          }
+        ],
+        "day": 1798281000000,
+        "now": 1798275600000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1798279200000,
+            "endMillis": 1798289100000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1798304400000,
+            "endMillis": 1798346700000
+          }
+        ]
+      }
+    },
+    {
+      "name": "adam-nap-after-sample-bedtime-ignored",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1754254800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1798306200000,
+            "endMillis": 1798309800000
+          }
+        ],
+        "day": 1798281000000,
+        "now": 1798281000000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1798279200000,
+            "endMillis": 1798289100000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1798304400000,
+            "endMillis": 1798346700000
+          }
+        ]
+      }
+    },
+    {
+      "name": "premature-uses-expected-birthday",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1744664400000,
+          "isPremature": true,
+          "sleepPredictionNapCount": 1,
+          "expectedBirthdayMillis": 1749934800000
+        },
+        "activities": [],
+        "day": 1781514000000,
+        "now": 1781514000000
+      },
+      "result": {
+        "ageMonths": 12,
+        "sampleSchedule": {
+          "ageMonths": 13,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 15,
+                "minute": 0
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 7,
+              "minute": 0
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1781514000000,
+            "endMillis": 1781524800000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1781539200000,
+            "endMillis": 1781582400000
+          }
+        ]
+      }
+    },
+    {
+      "name": "dst-spring-forward",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1732658400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [],
+        "day": 1774603800000,
+        "now": 1774603800000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1774602000000,
+            "endMillis": 1774611900000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1774627200000,
+            "endMillis": 1774669500000
+          }
+        ]
+      }
+    },
+    {
+      "name": "dst-spring-forward-recorded",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1732658400000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1774603200000,
+            "endMillis": 1774609800000
+          }
+        ],
+        "day": 1774603800000,
+        "now": 1774603800000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "recorded",
+            "startMillis": 1774603200000,
+            "endMillis": 1774609800000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1774625100000,
+            "endMillis": 1774667400000
+          }
+        ]
+      }
+    },
+    {
+      "name": "dst-fall-back",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1750798800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [],
+        "day": 1792924200000,
+        "now": 1792924200000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "predicted",
+            "startMillis": 1792922400000,
+            "endMillis": 1792932300000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1792947600000,
+            "endMillis": 1792989900000
+          }
+        ]
+      }
+    },
+    {
+      "name": "dst-fall-back-in-progress",
+      "input": {
+        "baby": {
+          "birthdayMillis": 1750798800000,
+          "isPremature": false,
+          "sleepPredictionNapCount": 1
+        },
+        "activities": [
+          {
+            "type": "sleeping",
+            "startMillis": 1792922700000
+          }
+        ],
+        "day": 1792924200000,
+        "now": 1792924200000
+      },
+      "result": {
+        "ageMonths": 16,
+        "sampleSchedule": {
+          "ageMonths": 16,
+          "napCount": 1,
+          "naps": [
+            {
+              "start": {
+                "hour": 12,
+                "minute": 0
+              },
+              "end": {
+                "hour": 14,
+                "minute": 45
+              }
+            }
+          ],
+          "nightSleep": {
+            "start": {
+              "hour": 19,
+              "minute": 0
+            },
+            "end": {
+              "hour": 6,
+              "minute": 45
+            }
+          },
+          "constraints": {
+            "wakeWindow": {
+              "minimumMinutes": 240,
+              "maximumMinutes": 360
+            },
+            "nap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "totalNap": {
+              "minimumMinutes": 120,
+              "maximumMinutes": 180
+            },
+            "nightSleep": {
+              "minimumMinutes": 600,
+              "maximumMinutes": 720
+            },
+            "totalSleep": {
+              "minimumMinutes": 720,
+              "maximumMinutes": 900
+            }
+          }
+        },
+        "sleeps": [
+          {
+            "kind": "nap",
+            "status": "inProgress",
+            "startMillis": 1792922700000,
+            "endMillis": 1792932600000,
+            "number": 1
+          },
+          {
+            "kind": "nightSleep",
+            "status": "predicted",
+            "startMillis": 1792947900000,
+            "endMillis": 1792990200000
+          }
+        ]
+      }
+    }
+  ]
+}
