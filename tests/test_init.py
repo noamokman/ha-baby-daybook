@@ -6,11 +6,15 @@ from datetime import datetime, timedelta
 from typing import ClassVar
 from zoneinfo import ZoneInfo
 
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.baby_daybook.api import BabyDaybookConnectionError
 from custom_components.baby_daybook.const import (
     CONF_BABIES,
+    CONF_EMAIL,
     CONF_POLL_INTERVAL,
     CONF_REFRESH_TOKEN,
     CONF_USER_ID,
@@ -46,15 +50,30 @@ class FakeApi:
     """Stands in for BabyDaybookApi: no HTTP, deterministic rows."""
 
     instances: ClassVar[list[FakeApi]] = []
+    # The babies on the account. Membership discovery and profile reads are the
+    # two halves the coordinator uses, so the fake models both.
+    babies: ClassVar[list[dict]] = [dict(ADAM)]
 
     def __init__(self, *args, **kwargs):
         self.calls: list[tuple] = []
         self.growth_calls = 0
         self.collection_calls = 0
+        self.profile_calls: list[str] = []
         FakeApi.instances.append(self)
 
+    async def async_list_baby_uids(self, session):
+        return [str(baby["uid"]) for baby in self.babies]
+
+    async def async_get_baby(self, session, baby_uid):
+        self.profile_calls.append(baby_uid)
+        for baby in self.babies:
+            if str(baby["uid"]) == baby_uid:
+                return dict(baby)
+        return None
+
     async def async_list_babies(self, session):
-        return [dict(ADAM)]
+        self.collection_calls += 1
+        return [dict(baby) for baby in self.babies]
 
     async def async_list_activities_since(self, session, baby_uid, since, limit=None):
         self.calls.append(("activities", baby_uid, since, limit))
@@ -131,11 +150,27 @@ async def test_selected_baby_is_the_active_one(hass, monkeypatch):
     assert list(coordinator.data.babies) == [ADAM["uid"]]
 
 
-async def test_baby_option_override_narrows_the_selection(hass, monkeypatch):
-    entry = await setup_entry(hass, monkeypatch, **{CONF_BABIES: ["someone-else"]})
-    # The entry selects a uid the account does not have; we fall back to all
-    # babies rather than creating an entry with no devices at all.
-    assert list(entry.runtime_data.coordinator.data.babies) == [ADAM["uid"]]
+async def test_a_stale_selection_is_not_widened_to_the_whole_account(hass, monkeypatch):
+    """An unknown selection must not turn into "poll every baby on the account".
+
+    The entry fails with a message instead of quietly collecting babies nobody
+    selected. That is safe to do because the options flow lists the account's
+    babies even while the entry is failing, so the selection is fixable.
+    """
+    FakeApi.instances.clear()
+    await hass.config.async_set_time_zone("Asia/Jerusalem")
+    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", FakeApi)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="noam@example.com",
+        data={CONF_REFRESH_TOKEN: "r", CONF_USER_ID: "user-123", CONF_BABIES: ["someone-else"]},
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id) is False
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert not [call for call in FakeApi.instances[-1].calls if call[0] == "activities"]
 
 
 async def test_sensor_values_from_the_fetched_rows(hass, monkeypatch):
@@ -304,15 +339,8 @@ async def test_long_daily_note_keeps_the_state_bounded(hass, monkeypatch):
 
 
 async def test_options_flow_offers_every_baby_on_the_account(hass, monkeypatch):
-    oren = {
-        "uid": "oren0002",
-        "name": "Oren",
-        "birthdayMillis": int(datetime(2025, 12, 1, tzinfo=TZ).timestamp() * 1000),
-    }
-
     class TwoBabyApi(FakeApi):
-        async def async_list_babies(self, session):
-            return [dict(ADAM), dict(oren)]
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
 
     entry = await setup_entry(hass, monkeypatch, api_class=TwoBabyApi)
     assert list(entry.runtime_data.coordinator.data.babies) == [ADAM["uid"]]
@@ -322,7 +350,7 @@ async def test_options_flow_offers_every_baby_on_the_account(hass, monkeypatch):
         option["value"]
         for option in _selector(result["data_schema"], CONF_BABIES).config["options"]
     }
-    assert values == {ADAM["uid"], "oren0002"}
+    assert values == {ADAM["uid"], OREN["uid"]}
 
 
 def _selector(schema, key):
@@ -474,13 +502,13 @@ async def test_options_saved_during_setup_are_not_lost(hass, monkeypatch):
     saved: list[bool] = []
 
     class SavingApi(FakeApi):
-        async def async_list_babies(self, session):
+        async def async_list_baby_uids(self, session):
             # Same effect as the options dialog saving mid-setup: an update that
             # lands before the entry registered its update listener.
             if not saved:
                 saved.append(True)
                 hass.config_entries.async_update_entry(entry, options={CONF_POLL_INTERVAL: 120})
-            return await super().async_list_babies(session)
+            return await super().async_list_baby_uids(session)
 
     await hass.config.async_set_time_zone("Asia/Jerusalem")
     monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", SavingApi)
@@ -496,3 +524,77 @@ async def test_options_saved_during_setup_are_not_lost(hass, monkeypatch):
     assert entry.options[CONF_POLL_INTERVAL] == 120
     # The reload ran: the coordinator now runs the options the entry holds.
     assert entry.runtime_data.coordinator.update_interval.total_seconds() == 120
+
+
+OREN = {
+    "uid": "oren0002",
+    "name": "Oren",
+    "birthdayMillis": int(datetime(2025, 12, 1, tzinfo=TZ).timestamp() * 1000),
+}
+
+
+async def test_only_the_selected_babies_profiles_are_read(hass, monkeypatch):
+    """An unselected baby's profile is never read, so it cannot fail the poll."""
+
+    class TwoBabyApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+    FakeApi.instances.clear()
+    await setup_entry(hass, monkeypatch, api_class=TwoBabyApi)
+    api = TwoBabyApi.instances[-1]
+
+    assert api.profile_calls == [ADAM["uid"]]
+
+
+async def test_a_failed_profile_read_keeps_the_held_baby(hass, monkeypatch):
+    """A profile that cannot be read is not a removal: keep serving the baby."""
+
+    class FlakyApi(FakeApi):
+        broken = False
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.broken:
+                raise BabyDaybookConnectionError("Firestore is unhappy")
+            return await super().async_get_baby(session, baby_uid)
+
+    entry = await setup_entry(hass, monkeypatch, api_class=FlakyApi)
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+
+    FlakyApi.broken = True
+    await _refresh(entry, hass)
+
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.last_update_success is True
+    assert ADAM["uid"] in coordinator.data.babies
+    assert coordinator.data.babies[ADAM["uid"]].name == "Adam"
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+
+
+async def test_the_options_flow_can_fix_a_stale_selection(hass, monkeypatch):
+    """The picker works when the entry is not running — the case that needs it."""
+
+    class AccountApi:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def async_list_babies(self, session):
+            return [dict(ADAM), dict(OREN)]
+
+    monkeypatch.setattr(
+        "custom_components.baby_daybook.config_flow.BabyDaybookApi", AccountApi
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user-123",
+        data={CONF_EMAIL: "noam@example.com", CONF_REFRESH_TOKEN: "r",
+              CONF_USER_ID: "user-123", CONF_BABIES: ["gone0001"]},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    values = {
+        option["value"]
+        for option in _selector(result["data_schema"], CONF_BABIES).config["options"]
+    }
+    assert values == {ADAM["uid"], OREN["uid"]}

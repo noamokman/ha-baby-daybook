@@ -43,6 +43,25 @@ def _fake_fetch(babies: list[dict[str, Any]]):
     return _fetch
 
 
+@pytest.fixture(name="account_babies")
+def account_babies_fixture(monkeypatch):
+    """Stub the account listing the *options* flow does for the baby picker."""
+
+    def _install(babies):
+        class AccountApi:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def async_list_babies(self, session):
+                return [dict(baby) for baby in babies]
+
+        monkeypatch.setattr(
+            "custom_components.baby_daybook.config_flow.BabyDaybookApi", AccountApi
+        )
+
+    return _install
+
+
 @pytest.fixture(name="fetch_babies")
 def fetch_babies_fixture(monkeypatch):
     def _install(babies):
@@ -197,7 +216,7 @@ async def test_reauth_rejects_a_different_account(hass, monkeypatch):
     assert entry.data[CONF_REFRESH_TOKEN] == "stale"
 
 
-async def test_options_flow_suggests_the_saved_nap_override(hass):
+async def test_options_flow_suggests_the_saved_nap_override(hass, account_babies):
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="user-123",
@@ -206,6 +225,7 @@ async def test_options_flow_suggests_the_saved_nap_override(hass):
         options={CONF_POLL_INTERVAL: 120, CONF_NAP_COUNT: 2},
     )
     entry.add_to_hass(hass)
+    account_babies([ADAM])
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
@@ -217,7 +237,7 @@ async def test_options_flow_suggests_the_saved_nap_override(hass):
     assert _default(result["data_schema"], CONF_POLL_INTERVAL) == 120
 
 
-async def test_options_flow_saves_without_a_nap_override(hass):
+async def test_options_flow_saves_without_a_nap_override(hass, account_babies):
     """The optional nap count may be left alone, with or without a saved value."""
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -226,6 +246,7 @@ async def test_options_flow_saves_without_a_nap_override(hass):
               CONF_BABIES: ["adam0001"]},
     )
     entry.add_to_hass(hass)
+    account_babies([ADAM])
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
@@ -251,7 +272,7 @@ def _suggested(schema, key):
     return (marker.description or {}).get("suggested_value")
 
 
-async def test_options_flow_stores_interval_and_nap_count(hass):
+async def test_options_flow_stores_interval_and_nap_count(hass, account_babies):
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="user-123",
@@ -259,6 +280,7 @@ async def test_options_flow_stores_interval_and_nap_count(hass):
               CONF_BABIES: ["adam0001"]},
     )
     entry.add_to_hass(hass)
+    account_babies([ADAM])
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM

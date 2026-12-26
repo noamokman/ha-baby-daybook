@@ -334,13 +334,21 @@ class BabyDaybookApi:
     # domain helpers
     # ------------------------------------------------------------------
     async def async_get_baby(self, session: BabyDaybookSession, baby_uid: str) -> dict[str, Any] | None:
+        """One baby's profile, or None when it is gone from the account."""
         document = await self.async_get_document(session, f"babyData/{baby_document_id(baby_uid)}")
         if document is None:
             return None
-        return baby_profile(document["id"], document["data"])
+        data = document.get("data") or {}
+        if _truthy(data.get("deleted")):
+            return None
+        return baby_profile(document["id"], data)
 
-    async def async_list_babies(self, session: BabyDaybookSession) -> list[dict[str, Any]]:
-        """Every baby this account created or accepted an invite for."""
+    async def async_list_baby_uids(self, session: BabyDaybookSession) -> list[str]:
+        """The uids of every baby this account created or accepted an invite for.
+
+        Membership only: no profile is read here, so the caller decides which
+        profiles a poll actually needs.
+        """
         created, accepted = await asyncio.gather(
             self.async_list_collection(session, f"userData/{session.user_id}/createdBabies"),
             self.async_list_collection(session, f"userData/{session.user_id}/acceptedInvites"),
@@ -353,12 +361,13 @@ class BabyDaybookApi:
             uid = data.get("babyUid") or document.get("id")
             if uid and uid not in uids:
                 uids.append(uid)
+        return uids
+
+    async def async_list_babies(self, session: BabyDaybookSession) -> list[dict[str, Any]]:
+        """Every baby this account created or accepted an invite for."""
+        uids = await self.async_list_baby_uids(session)
         babies = await asyncio.gather(*(self.async_get_baby(session, uid) for uid in uids))
-        return [
-            profile
-            for profile in babies
-            if profile is not None and not _truthy(profile.get("deleted"))
-        ]
+        return [profile for profile in babies if profile is not None]
 
     async def async_list_activities_since(
         self,

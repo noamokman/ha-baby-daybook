@@ -111,9 +111,6 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         self.baby_uids = list(baby_uids or [])
         self.nap_count_override = nap_count_override
         self.select_all_babies = not self.baby_uids
-        # Every baby the account has, not just the selected ones: the options
-        # flow needs the full list to offer a baby that is currently deselected.
-        self.available_babies: dict[str, dict[str, Any]] = {}
         super().__init__(
             hass,
             _LOGGER,
@@ -136,27 +133,49 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
     async def _async_fetch(self) -> BabyDaybookData:
         now = dt_util.now()
         tz = dt_util.DEFAULT_TIME_ZONE
-        babies = await self.api.async_list_babies(self.session)
-        if not babies:
+        # Membership discovery first, so the saved selection decides which
+        # profiles are read: a profile that cannot be fetched is a per-baby
+        # problem and must not take the whole poll down with it.
+        members = await self.api.async_list_baby_uids(self.session)
+        if not members:
             raise UpdateFailed("The Baby Daybook account has no babies")
-        self.available_babies = {str(baby.get("uid")): baby for baby in babies}
 
-        selected = [
-            baby for baby in babies if self.select_all_babies or str(baby.get("uid")) in self.baby_uids
-        ]
-        if not selected:
-            selected = babies
+        if self.select_all_babies:
+            selected = list(members)
+        else:
+            selected = [uid for uid in members if uid in self.baby_uids]
+            if not selected:
+                # The selection is authoritative: an empty intersection means the
+                # chosen babies are gone, not that the account's other babies are
+                # now wanted. Polling them would collect what nobody selected.
+                raise UpdateFailed(
+                    "None of the babies this entry is set up for are on the account any more"
+                )
 
         previous = self.data.babies if self.data else {}
         data = BabyDaybookData()
-        for profile in selected:
-            uid = str(profile.get("uid"))
+        failures: list[BabyDaybookError] = []
+        for uid in selected:
             baby = _carry_forward(previous.get(uid), uid)
-            baby.profile = profile
+            try:
+                profile = await self.api.async_get_baby(self.session, uid)
+            except BabyDaybookAuthError:
+                raise
+            except BabyDaybookError as err:
+                # A failed profile read is not a removal: keep serving the profile
+                # we already hold rather than dropping the baby from the payload.
+                if not baby.profile:
+                    failures.append(err)
+                    continue
+                _LOGGER.debug("Baby Daybook: profile read failed for %s, keeping the held one: %s", uid, err)
+            else:
+                if profile is None:
+                    continue  # gone from the account
+                baby.profile = profile
             await self._async_refresh_activities(baby, now)
             await self._async_refresh_metadata(baby, now)
             baby.summary = summary_module.build_summary(
-                profile,
+                baby.profile,
                 activities=baby.activities,
                 growth=baby.growth,
                 teeth=baby.teeth,
@@ -166,6 +185,9 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 nap_count_override=self.nap_count_override,
             )
             data.babies[uid] = baby
+
+        if not data.babies:
+            raise UpdateFailed(str(failures[0]) if failures else "No baby could be loaded")
         return data
 
     async def _async_refresh_activities(self, baby: BabyData, now: datetime) -> None:

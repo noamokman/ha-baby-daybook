@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import BabyDaybookApi, BabyDaybookAuthError, BabyDaybookError
+from .api import BabyDaybookApi, BabyDaybookAuthError, BabyDaybookError, BabyDaybookSession
 from .const import (
     CONF_BABIES,
     CONF_EMAIL,
@@ -196,20 +196,6 @@ class BabyDaybookOptionsFlow(OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         entry = self.config_entry
-        runtime = getattr(entry, "runtime_data", None)
-        coordinator = getattr(runtime, "coordinator", None)
-        # The choices must be every baby on the account, not just the selected
-        # ones: a form built from the coordinator's payload cannot offer a baby
-        # that is currently deselected, so there would be no way back.
-        babies: dict[str, dict[str, Any]] = dict(
-            getattr(coordinator, "available_babies", None) or {}
-        )
-        if not babies and coordinator is not None and coordinator.data is not None:
-            babies = {uid: baby.profile for uid, baby in coordinator.data.babies.items()}
-        baby_options = [
-            selector.SelectOptionDict(value=uid, label=_baby_label(profile))
-            for uid, profile in babies.items()
-        ]
 
         if user_input is not None:
             data_updates = None
@@ -219,6 +205,12 @@ class BabyDaybookOptionsFlow(OptionsFlow):
             if data_updates is not None:
                 self.hass.config_entries.async_update_entry(entry, data=data_updates)
             return self.async_create_entry(title="", data=_clean_options(user_input))
+
+        babies = await self._async_account_babies(entry)
+        baby_options = [
+            selector.SelectOptionDict(value=uid, label=_baby_label(profile))
+            for uid, profile in babies.items()
+        ]
 
         schema: dict[Any, Any] = {
             vol.Optional(
@@ -258,6 +250,38 @@ class BabyDaybookOptionsFlow(OptionsFlow):
                 "max_age": str(PREDICTION_MAX_AGE_MONTHS),
             },
         )
+
+    async def _async_account_babies(self, entry: ConfigEntry) -> dict[str, dict[str, Any]]:
+        """Every baby on the account, so a deselected baby can be offered again.
+
+        Read on demand rather than from the coordinator's payload: a poll only
+        loads the babies this entry is set up for, and this form has to work when
+        the entry is *not* running — which is exactly when a selection that no
+        longer matches the account needs fixing.
+        """
+        runtime = getattr(entry, "runtime_data", None)
+        profiles: list[dict[str, Any]] = []
+        try:
+            if runtime is not None:
+                profiles = await runtime.api.async_list_babies(runtime.session)
+            else:
+                api = BabyDaybookApi(async_get_clientsession(self.hass))
+                session = BabyDaybookSession(
+                    entry.data[CONF_REFRESH_TOKEN],
+                    user_id=str(entry.data.get(CONF_USER_ID, "")),
+                )
+                profiles = await api.async_list_babies(session)
+        except (BabyDaybookError, KeyError) as err:
+            _LOGGER.debug("Baby Daybook: could not list the account's babies: %s", err)
+
+        babies = {str(profile.get("uid")): profile for profile in profiles}
+        if babies:
+            return babies
+
+        # Offline or rejected: offer what the coordinator already holds.
+        coordinator = getattr(runtime, "coordinator", None)
+        data = getattr(coordinator, "data", None)
+        return {uid: baby.profile for uid, baby in (data.babies if data else {}).items()}
 
 
 def _clean_options(user_input: dict[str, Any]) -> dict[str, Any]:
