@@ -546,6 +546,36 @@ async def test_only_the_selected_babies_profiles_are_read(hass, monkeypatch):
     assert api.profile_calls == [ADAM["uid"]]
 
 
+async def test_a_failed_first_profile_read_retries_instead_of_half_setting_up(
+    hass, monkeypatch,
+):
+    """A baby without a profile at setup would never get entities: retry instead."""
+
+    class HalfBrokenApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+        async def async_get_baby(self, session, baby_uid):
+            if baby_uid == OREN["uid"]:
+                raise BabyDaybookConnectionError("Firestore is unhappy")
+            return await super().async_get_baby(session, baby_uid)
+
+    await hass.config.async_set_time_zone("Asia/Jerusalem")
+    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", HalfBrokenApi)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="noam@example.com",
+        data={CONF_REFRESH_TOKEN: "r", CONF_USER_ID: "u",
+              CONF_BABIES: [ADAM["uid"], OREN["uid"]]},
+    )
+    entry.add_to_hass(hass)
+
+    # Adam reads fine, Oren does not: setting up with Adam alone would leave Oren
+    # without entities until someone reloaded the entry by hand.
+    assert await hass.config_entries.async_setup(entry.entry_id) is False
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
 async def test_a_failed_profile_read_keeps_the_held_baby(hass, monkeypatch):
     """A profile that cannot be read is not a removal: keep serving the baby."""
 

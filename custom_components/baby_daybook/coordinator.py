@@ -167,7 +167,9 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 if not baby.profile:
                     failures.append(err)
                     continue
-                _LOGGER.debug("Baby Daybook: profile read failed for %s, keeping the held one: %s", uid, err)
+                _LOGGER.debug(
+                    "Baby Daybook: profile read failed for %s, keeping the held one: %s", uid, err
+                )
             else:
                 if profile is None:
                     continue  # gone from the account
@@ -188,6 +190,14 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
 
         if not data.babies:
             raise UpdateFailed(str(failures[0]) if failures else "No baby could be loaded")
+        if failures and not previous:
+            # Nothing has been published yet. Both platforms create their entities
+            # from the first payload, so setting up with a selected baby missing
+            # would leave it without entities until a manual reload — retry
+            # instead, which is what the poll did before profiles were read
+            # one-by-one. Once something is published, a baby we cannot read is
+            # skipped rather than taking the working babies down with it.
+            raise UpdateFailed(str(failures[0]))
         return data
 
     async def _async_refresh_activities(self, baby: BabyData, now: datetime) -> None:
