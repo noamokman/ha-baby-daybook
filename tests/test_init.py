@@ -10,6 +10,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.baby_daybook.const import (
     CONF_BABIES,
+    CONF_POLL_INTERVAL,
     CONF_REFRESH_TOKEN,
     CONF_USER_ID,
     DOMAIN,
@@ -47,6 +48,8 @@ class FakeApi:
 
     def __init__(self, *args, **kwargs):
         self.calls: list[tuple] = []
+        self.growth_calls = 0
+        self.collection_calls = 0
         FakeApi.instances.append(self)
 
     async def async_list_babies(self, session):
@@ -57,9 +60,11 @@ class FakeApi:
         return [dict(row) for row in ACTIVITIES]
 
     async def async_list_growth(self, session, baby_uid):
+        self.growth_calls += 1
         return [{"uid": "g1", "dateMillis": millis(8, 0), "weight": 9.8, "height": 78.5}]
 
     async def async_list_collection(self, session, path):
+        self.collection_calls += 1
         if path.endswith("teething"):
             return [{"id": "t1", "data": {"uid": "t1", "erupted": 1}}]
         if path.endswith("dailyNotes"):
@@ -67,12 +72,12 @@ class FakeApi:
         return []
 
 
-async def setup_entry(hass, monkeypatch, **data_overrides):
+async def setup_entry(hass, monkeypatch, api_class=FakeApi, **data_overrides):
     # The integration derives "today" and the sleep schedule from Home
     # Assistant's configured time zone (see sleep.py's module docstring). The
     # fixture data is Jerusalem-local, so configure HA to match.
     await hass.config.async_set_time_zone("Asia/Jerusalem")
-    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", FakeApi)
+    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", api_class)
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="noam@example.com",
@@ -163,6 +168,9 @@ async def test_sleeping_now_turns_on_for_a_running_timer(hass, monkeypatch):
         async def async_list_activities_since(self, session, baby_uid, since, limit=None):
             return [dict(running)]
 
+    # The fixture rows are Jerusalem-local; HA's own time zone decides which day
+    # they fall in, so it has to match (setup_entry does the same).
+    await hass.config.async_set_time_zone("Asia/Jerusalem")
     monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", RunningApi)
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -204,8 +212,15 @@ async def test_diagnostics_redact_secrets(hass, monkeypatch):
     dumped = str(diagnostics)
     assert "refresh-token" not in dumped
     assert "noam@example.com" not in dumped
+    # Personal data goes too: identifiers, names and free-text notes must not
+    # end up in a file that gets attached to a public issue.
+    assert "adam0001" not in dumped
+    assert "Adam" not in dumped
+    assert diagnostics["entry"]["selected_babies"] == "**REDACTED**"
     # The prediction input/output is the point of the dump.
     baby = diagnostics["babies"][0]
+    assert baby["baby_uid"] == "**REDACTED**"
+    assert baby["profile"]["name"] == "**REDACTED**"
     assert baby["prediction_input"]["sleepPredictionNapCount"] == 1
     assert baby["prediction_output"]["ageMonths"] is not None
     assert baby["prediction_output"]["sleeps"]
@@ -220,3 +235,92 @@ async def test_activities_are_polled_with_a_backfill_cursor(hass, monkeypatch):
     assert baby_uid == ADAM["uid"]
     assert since > 0  # backfilled relative to now, not from epoch
     assert limit is not None
+
+
+async def test_polling_keeps_the_cursor_and_the_metadata_cache(hass, monkeypatch):
+    """A poll must continue from the last one, not start over every time."""
+    FakeApi.instances.clear()
+    entry = await setup_entry(hass, monkeypatch)
+    coordinator = entry.runtime_data.coordinator
+    api = FakeApi.instances[-1]
+    first_since = api.calls[0][2]
+    metadata_calls = (api.growth_calls, api.collection_calls)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert len(api.calls) == 2
+    # Incremental: the second query asks for rows newer than the newest one we
+    # already hold, instead of re-reading the whole backfill window.
+    assert api.calls[1][2] > first_since
+    # Growth, teething and daily notes are cached between metadata refreshes.
+    assert (api.growth_calls, api.collection_calls) == metadata_calls
+
+
+async def test_token_rotation_does_not_reload_the_entry(hass, monkeypatch):
+    """Persisting a rotated refresh token is not a configuration change."""
+    entry = await setup_entry(hass, monkeypatch)
+    coordinator = entry.runtime_data.coordinator
+
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_REFRESH_TOKEN: "rotated-token"}
+    )
+    await hass.async_block_till_done()
+
+    assert entry.data[CONF_REFRESH_TOKEN] == "rotated-token"
+    # Same objects: no reload tore the integration down.
+    assert entry.runtime_data.coordinator is coordinator
+
+
+async def test_changed_options_do_reload_the_entry(hass, monkeypatch):
+    entry = await setup_entry(hass, monkeypatch)
+    coordinator = entry.runtime_data.coordinator
+
+    hass.config_entries.async_update_entry(entry, options={CONF_POLL_INTERVAL: 120})
+    await hass.async_block_till_done()
+
+    assert entry.runtime_data.coordinator is not coordinator
+    assert entry.runtime_data.coordinator.update_interval.total_seconds() == 120
+
+
+async def test_long_daily_note_keeps_the_state_bounded(hass, monkeypatch):
+    long_note = "note-" * 80  # 400 characters: past Home Assistant's 255 limit
+
+    class NoteApi(FakeApi):
+        async def async_list_collection(self, session, path):
+            if path.endswith("dailyNotes"):
+                return [{"id": "20261225", "data": {"uid": "20261225", "note": long_note}}]
+            return await super().async_list_collection(session, path)
+
+    await setup_entry(hass, monkeypatch, api_class=NoteApi)
+
+    state = hass.states.get("sensor.adam_last_daily_note")
+    assert state.state != "unknown"
+    assert len(state.state) <= 255
+    assert state.attributes["full_note"] == long_note
+
+
+async def test_options_flow_offers_every_baby_on_the_account(hass, monkeypatch):
+    oren = {
+        "uid": "oren0002",
+        "name": "Oren",
+        "birthdayMillis": int(datetime(2025, 12, 1, tzinfo=TZ).timestamp() * 1000),
+    }
+
+    class TwoBabyApi(FakeApi):
+        async def async_list_babies(self, session):
+            return [dict(ADAM), dict(oren)]
+
+    entry = await setup_entry(hass, monkeypatch, api_class=TwoBabyApi)
+    assert list(entry.runtime_data.coordinator.data.babies) == [ADAM["uid"]]
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    values = {
+        option["value"]
+        for option in _selector(result["data_schema"], CONF_BABIES).config["options"]
+    }
+    assert values == {ADAM["uid"], "oren0002"}
+
+
+def _selector(schema, key):
+    return next(value for marker, value in schema.schema.items() if str(marker) == key)

@@ -9,23 +9,29 @@ from homeassistant.core import HomeAssistant
 
 from . import BabyDaybookConfigEntry
 from .api import account_email_redacted
-from .const import CONF_EMAIL
+from .const import CONF_BABIES, CONF_EMAIL
 
 TO_REDACT = {
-    "email",
-    "password",
-    "refresh_token",
-    "refreshToken",
-    "id_token",
-    "idToken",
-    "access_token",
     "accessToken",
-    "token",
+    "access_token",
     "apiKey",
+    "babyUid",
+    "baby_uid",
+    "email",
+    "idToken",
+    "id_token",
+    "last_daily_note",
+    "name",
+    "note",
+    "notes",
+    "password",
+    "refreshToken",
+    "refresh_token",
+    "selected_babies",
+    "token",
+    "uid",
     "userUid",
     "user_id",
-    "babyUid",
-    "uid",
 }
 
 
@@ -76,13 +82,13 @@ async def async_get_config_entry_diagnostics(
             }
         )
 
-    return {
+    response: dict[str, Any] = {
         "entry": {
             "title": account_email_redacted(str(entry.title or "")),
             "email": account_email_redacted(
                 str(entry.data.get(CONF_EMAIL) or entry.title or "")
             ),
-            "selected_babies": entry.data.get("babies", []),
+            "selected_babies": entry.data.get(CONF_BABIES, []),
             "options": entry.options,
             "poll_interval_seconds": int(
                 coordinator.update_interval.total_seconds() if coordinator.update_interval else 0
@@ -90,8 +96,20 @@ async def async_get_config_entry_diagnostics(
             "token_expires_at": runtime.session.expires_at,
             "has_refresh_token": bool(runtime.session.refresh_token),
         },
-        "babies": async_redact_data(babies, TO_REDACT),
+        "babies": babies,
     }
+    # Redact the *whole* response, not just the per-baby section: baby
+    # identifiers, names and free-text notes are personal data, and this file
+    # gets attached to public issues. Everything needed to reproduce a
+    # prediction problem survives — the schedule inputs, the ages and the
+    # prediction output.
+    redacted = async_redact_data(response, TO_REDACT)
+    # The masked form says more than a blanket "**REDACTED**" while hiding just
+    # as much, so put it back over the account email.
+    redacted["entry"]["email"] = account_email_redacted(
+        str(entry.data.get(CONF_EMAIL) or entry.title or "")
+    )
+    return redacted
 
 
 def _summary_as_dict(summary: Any) -> dict[str, Any] | None:

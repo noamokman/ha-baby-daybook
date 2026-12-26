@@ -25,7 +25,7 @@ from homeassistant.helpers.typing import StateType
 
 from . import BabyDaybookConfigEntry
 from .entity import BabyDaybookEntity
-from .summary import BabySummary
+from .summary import BabySummary, note_preview
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -119,7 +119,11 @@ SENSORS: tuple[BabyDaybookSensorDescription, ...] = (
         key="bottle_volume_today",
         device_class=SensorDeviceClass.VOLUME,
         native_unit_of_measurement=UnitOfVolume.MILLILITERS,
-        state_class=SensorStateClass.TOTAL_INCREASING,
+        # Not TOTAL_INCREASING: the value is recomputed from today's records and
+        # a correction (120 mL -> 90 mL) makes it go down. Home Assistant reads
+        # a decrease of a TOTAL_INCREASING sensor as a meter reset and adds the
+        # new value to the running sum; TOTAL treats it as a correction.
+        state_class=SensorStateClass.TOTAL,
         icon="mdi:baby-bottle-outline",
         value_fn=lambda s: s.bottle_volume_today_ml,
     ),
@@ -189,7 +193,9 @@ SENSORS: tuple[BabyDaybookSensorDescription, ...] = (
     BabyDaybookSensorDescription(
         key="last_daily_note",
         icon="mdi:note-text-outline",
-        value_fn=lambda s: s.last_daily_note,
+        # Home Assistant drops a state longer than 255 characters to "unknown";
+        # the sensor shows a preview and keeps the whole note as an attribute.
+        value_fn=lambda s: note_preview(s.last_daily_note),
     ),
 )
 
@@ -253,7 +259,8 @@ class BabyDaybookSensor(BabyDaybookEntity, SensorEntity):
             return {
                 "date": summary.last_daily_note_date.isoformat()
                 if summary.last_daily_note_date
-                else None
+                else None,
+                "full_note": summary.last_daily_note,
             }
         if self.entity_description.key == "last_feeding":
             return {"type": summary.last_feeding_type}

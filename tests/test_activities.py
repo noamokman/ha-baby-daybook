@@ -63,6 +63,21 @@ def test_running_timer_without_an_end_field():
     assert is_running(activity) is True
 
 
+def test_untimed_entry_is_not_a_running_timer():
+    """A bottle logged with just a time has no end either, but it is finished."""
+    activity = normalize_activity({"uid": "a", "type": "bottle", "startMillis": 1000})
+    assert activity["inProgress"] is False
+    assert is_running(activity) is False
+
+
+def test_running_flag_on_an_untimed_type_is_ignored():
+    """The app's own hasDuration flag decides: a bottle never runs a timer."""
+    activity = normalize_activity(
+        {"uid": "a", "type": "bottle", "startMillis": 1000, "endMillis": 0, "inProgress": 1}
+    )
+    assert is_running(activity) is False
+
+
 def test_completed_timer_is_not_running():
     activity = normalize_activity(
         {"uid": "a", "type": "sleeping", "startMillis": 1000, "endMillis": 5000}
@@ -85,6 +100,21 @@ def test_stored_duration_wins_when_present():
         {"uid": "a", "type": "sleeping", "startMillis": 1000, "endMillis": 9000, "duration": 3000}
     )
     assert activity["duration"] == 3000
+
+
+def test_stored_duration_beats_the_timestamp_span():
+    """The app stores the real duration; the SDK prefers it over end - start."""
+    activity = normalize_activity(
+        {
+            "uid": "a",
+            "type": "sleeping",
+            "startMillis": 0,
+            "endMillis": 6_000_000,
+            "duration": 3_000_000,
+        }
+    )
+    assert activity["storedDuration"] == 3_000_000
+    assert sleep_duration_minutes(activity) == 50.0
 
 
 def test_diaper_flags_are_booleans():

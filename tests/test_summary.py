@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from custom_components.baby_daybook.summary import build_summary
+from custom_components.baby_daybook.summary import MAX_STATE_LENGTH, build_summary, note_preview
 
 TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 12, 26, 12, 30, tzinfo=TZ)
@@ -83,6 +83,44 @@ def test_sleep_kind_is_night_when_it_starts_at_bedtime():
 def test_sleep_kind_is_nap_during_the_day():
     result = summary(activities=[activity("sleeping", at(12, 5), inProgress=1, endMillis=0)])
     assert result.sleep_kind == "nap"
+
+
+def test_overnight_timer_is_still_the_night_sleep_after_midnight():
+    """After midnight the comparison must use the bedtime of the sleep's own day."""
+    now = datetime(2026, 12, 27, 0, 30, tzinfo=TZ)
+    started = millis(datetime(2026, 12, 26, 19, 30, tzinfo=TZ))
+    result = build_summary(
+        ADAM,
+        activities=[activity("sleeping", started, inProgress=1, endMillis=0)],
+        now=now,
+        tz=TZ,
+    )
+    assert result.sleeping_now is True
+    assert result.sleep_kind == "night"
+
+
+def test_sleep_starting_after_midnight_is_the_night_sleep():
+    result = summary(activities=[activity("sleeping", at(0, 30), inProgress=1, endMillis=0)])
+    assert result.sleep_kind == "night"
+
+
+def test_untimed_feed_still_counts_today():
+    """A bottle with no end is a finished record, not a live timer."""
+    result = summary(activities=[activity("bottle", at(9, 0), amount=120, amountUnit="ml")])
+    assert result.feeds_today == 1
+    assert result.bottle_volume_today_ml == 120.0
+    assert result.last_feeding.strftime("%H:%M") == "09:00"
+
+
+def test_note_preview_is_bounded_for_the_entity_state():
+    assert note_preview(None) is None
+    assert note_preview("") is None
+    assert note_preview("short") == "short"
+    long_note = "n" * 300
+    preview = note_preview(long_note)
+    assert len(preview) == MAX_STATE_LENGTH
+    assert preview.endswith("…")
+    assert long_note.startswith(preview[:-1])
 
 
 def test_completed_sleeps_do_not_count_as_sleeping_now():

@@ -167,6 +167,62 @@ async def test_reauth_rejects_a_bad_password(hass, fetch_babies):
     assert result["errors"] == {"base": "invalid_auth"}
 
 
+async def test_reauth_rejects_a_different_account(hass, monkeypatch):
+    """Signing in as somebody else must not hijack the existing entry."""
+
+    async def _fetch(hass_, email, password):
+        return {"session": FakeSession("someone-else")}, [dict(ADAM)]
+
+    monkeypatch.setattr(
+        "custom_components.baby_daybook.config_flow._async_fetch_babies", _fetch
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user-123",
+        data={CONF_EMAIL: "noam@example.com", CONF_REFRESH_TOKEN: "stale",
+              CONF_USER_ID: "user-123", CONF_BABIES: ["adam0001"]},
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_REAUTH, "entry_id": entry.entry_id},
+        data=entry.data,
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: "someone@example.com", CONF_PASSWORD: "secret"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_account"
+    # The entry keeps its own account's credentials.
+    assert entry.data[CONF_REFRESH_TOKEN] == "stale"
+
+
+async def test_options_flow_suggests_the_saved_nap_override(hass):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user-123",
+        data={CONF_EMAIL: "noam@example.com", CONF_REFRESH_TOKEN: "r", CONF_USER_ID: "user-123",
+              CONF_BABIES: ["adam0001"]},
+        options={CONF_POLL_INTERVAL: 120, CONF_NAP_COUNT: 2},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    # Reopening the form has to show the saved override: a blank field would be
+    # submitted as "no override" and silently drop it.
+    assert _default(result["data_schema"], CONF_NAP_COUNT) == 2
+    assert _default(result["data_schema"], CONF_POLL_INTERVAL) == 120
+
+
+def _default(schema, key):
+    marker = next(marker for marker in schema.schema if str(marker) == key)
+    try:
+        return marker.default()
+    except TypeError:  # no default suggested for this field
+        return None
+
+
 async def test_options_flow_stores_interval_and_nap_count(hass):
     entry = MockConfigEntry(
         domain=DOMAIN,

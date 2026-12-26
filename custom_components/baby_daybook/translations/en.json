@@ -33,7 +33,8 @@
     },
     "abort": {
       "already_configured": "This Baby Daybook account is already set up.",
-      "reauth_successful": "Signed in again."
+      "reauth_successful": "Signed in again.",
+      "wrong_account": "Those credentials belong to a different Baby Daybook account than the one this integration is set up for."
     }
   },
   "options": {

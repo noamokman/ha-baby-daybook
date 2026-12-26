@@ -67,6 +67,31 @@ class BabyDaybookData:
         return self.babies.get(uid)
 
 
+def _carry_forward(previous: BabyData | None, uid: str) -> BabyData:
+    """Start this poll's baby from the previous payload's state.
+
+    The incremental cursor (``last_seen_millis``) and the metadata cache
+    (``metadata_fetched_at``) only save anything if they survive a poll: a fresh
+    ``BabyData`` every time re-reads the whole backfill window and every growth,
+    teething and daily-note document on every single poll.
+
+    The lists are copied so the payload that entities are currently reading is
+    never mutated while the new refresh is still in flight.
+    """
+    if previous is None:
+        return BabyData(uid=uid)
+    return BabyData(
+        uid=uid,
+        profile=dict(previous.profile),
+        activities=list(previous.activities),
+        growth=list(previous.growth),
+        teeth=list(previous.teeth),
+        daily_notes=list(previous.daily_notes),
+        last_seen_millis=previous.last_seen_millis,
+        metadata_fetched_at=previous.metadata_fetched_at,
+    )
+
+
 class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
     """Polls the Baby Daybook backend for one account."""
 
@@ -85,6 +110,9 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         self.baby_uids = list(baby_uids or [])
         self.nap_count_override = nap_count_override
         self.select_all_babies = not self.baby_uids
+        # Every baby the account has, not just the selected ones: the options
+        # flow needs the full list to offer a baby that is currently deselected.
+        self.available_babies: dict[str, dict[str, Any]] = {}
         super().__init__(
             hass,
             _LOGGER,
@@ -110,6 +138,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         babies = await self.api.async_list_babies(self.session)
         if not babies:
             raise UpdateFailed("The Baby Daybook account has no babies")
+        self.available_babies = {str(baby.get("uid")): baby for baby in babies}
 
         selected = [
             baby for baby in babies if self.select_all_babies or str(baby.get("uid")) in self.baby_uids
@@ -117,10 +146,11 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         if not selected:
             selected = babies
 
+        previous = self.data.babies if self.data else {}
         data = BabyDaybookData()
         for profile in selected:
             uid = str(profile.get("uid"))
-            baby = data.babies.get(uid) or BabyData(uid=uid)
+            baby = _carry_forward(previous.get(uid), uid)
             baby.profile = profile
             await self._async_refresh_activities(baby, now)
             await self._async_refresh_metadata(baby, now)

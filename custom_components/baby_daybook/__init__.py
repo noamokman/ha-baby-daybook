@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -39,9 +40,19 @@ class BabyDaybookRuntimeData:
     api: BabyDaybookApi
     session: BabyDaybookSession
     coordinator: BabyDaybookCoordinator
+    setup_snapshot: SetupSnapshot
 
 
 type BabyDaybookConfigEntry = ConfigEntry[BabyDaybookRuntimeData]
+
+# What a running entry was built from: the options and the selected babies.
+# Anything else changing in the entry — notably the rotating refresh token — is
+# not a reason to tear the integration down.
+type SetupSnapshot = tuple[dict[str, Any], list[str]]
+
+
+def _setup_snapshot(entry: ConfigEntry) -> SetupSnapshot:
+    return (dict(entry.options), list(entry.data.get(CONF_BABIES, [])))
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
@@ -83,7 +94,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
     except BabyDaybookError as err:
         raise ConfigEntryNotReady(str(err)) from err
 
-    entry.runtime_data = BabyDaybookRuntimeData(api=api, session=session, coordinator=coordinator)
+    entry.runtime_data = BabyDaybookRuntimeData(
+        api=api,
+        session=session,
+        coordinator=coordinator,
+        setup_snapshot=_setup_snapshot(entry),
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
@@ -95,5 +111,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry)
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> None:
-    """Reload the entry when options change (poll interval, nap count, babies)."""
+    """Reload the entry when the options or the baby selection change.
+
+    Home Assistant fires this listener for *every* entry update, including the
+    refresh token this integration persists whenever the backend rotates it.
+    Reloading then would tear down a perfectly good session — and re-run the
+    whole backfill — several times an hour for nothing.
+    """
+    if _setup_snapshot(entry) == entry.runtime_data.setup_snapshot:
+        return
     await hass.config_entries.async_reload(entry.entry_id)

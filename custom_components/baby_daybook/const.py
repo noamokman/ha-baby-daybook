@@ -63,6 +63,21 @@ TYPE_MEDICINE: Final = "medicine"
 
 FEEDING_TYPES: Final = (TYPE_BREASTFEEDING, TYPE_BOTTLE, TYPE_FOOD, TYPE_PUMP)
 
+# The types the app runs a timer for — its ``hasDuration`` flag, taken from the
+# SDK's activity-type table. Only these can be "in progress": every other type
+# is a point-in-time entry that never carries an end, so a missing end there
+# means "untimed", not "still running".
+TIMED_TYPES: Final = frozenset(
+    {
+        TYPE_BREASTFEEDING,
+        TYPE_SLEEPING,
+        "crying",
+        "tummy_time",
+        "walking_outside",
+        "playtime",
+    }
+)
+
 COLLECTION_ACTIVITIES: Final = "activities"
 COLLECTION_GROWTH: Final = "growth"
 COLLECTION_TEETHING: Final = "teething"

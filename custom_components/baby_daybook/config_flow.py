@@ -155,6 +155,12 @@ class BabyDaybookConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "cannot_connect"
             else:
                 self._session = result["session"]
+                # Valid credentials for a *different* account would otherwise
+                # overwrite this entry's token while its unique id and saved
+                # baby selection still belong to the original one.
+                await self.async_set_unique_id(self._session.user_id)
+                if entry.unique_id is not None:
+                    self._abort_if_unique_id_mismatch(reason="wrong_account")
                 return self.async_update_reload_and_abort(
                     entry,
                     data_updates={
@@ -192,12 +198,18 @@ class BabyDaybookOptionsFlow(OptionsFlow):
         entry = self.config_entry
         runtime = getattr(entry, "runtime_data", None)
         coordinator = getattr(runtime, "coordinator", None)
-        baby_options: list[selector.SelectOptionDict] = []
-        if coordinator is not None and coordinator.data is not None:
-            baby_options = [
-                selector.SelectOptionDict(value=uid, label=baby.name)
-                for uid, baby in coordinator.data.babies.items()
-            ]
+        # The choices must be every baby on the account, not just the selected
+        # ones: a form built from the coordinator's payload cannot offer a baby
+        # that is currently deselected, so there would be no way back.
+        babies: dict[str, dict[str, Any]] = dict(
+            getattr(coordinator, "available_babies", None) or {}
+        )
+        if not babies and coordinator is not None and coordinator.data is not None:
+            babies = {uid: baby.profile for uid, baby in coordinator.data.babies.items()}
+        baby_options = [
+            selector.SelectOptionDict(value=uid, label=_baby_label(profile))
+            for uid, profile in babies.items()
+        ]
 
         if user_input is not None:
             data_updates = None
@@ -213,7 +225,9 @@ class BabyDaybookOptionsFlow(OptionsFlow):
                 CONF_POLL_INTERVAL,
                 default=entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL),
             ): vol.All(vol.Coerce(int), vol.Range(min=MIN_POLL_INTERVAL, max=MAX_POLL_INTERVAL)),
-            vol.Optional(CONF_NAP_COUNT): selector.NumberSelector(
+            vol.Optional(
+                CONF_NAP_COUNT, default=entry.options.get(CONF_NAP_COUNT)
+            ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
                     min=0,
                     max=6,

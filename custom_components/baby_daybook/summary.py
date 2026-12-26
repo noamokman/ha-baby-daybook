@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 from .activities import (
@@ -33,11 +33,25 @@ from .sleep import (
     predict_sleep_schedule,
 )
 
-__all__ = ["BabySummary", "birthday_millis", "build_summary"]
+__all__ = ["MAX_STATE_LENGTH", "BabySummary", "birthday_millis", "build_summary", "note_preview"]
 
 # A sleep that starts within this many minutes of the predicted bedtime is the
 # night sleep rather than a late nap.
 _NIGHT_KIND_SLACK_MINUTES = 90
+
+# Home Assistant refuses to store a state longer than this and replaces it with
+# "unknown"; long free text is shown as a preview, with the full value in an
+# attribute.
+MAX_STATE_LENGTH = 255
+
+
+def note_preview(note: str | None, limit: int = MAX_STATE_LENGTH) -> str | None:
+    """A note short enough to be an entity state, or ``None`` when there is none."""
+    if not note:
+        return None
+    if len(note) <= limit:
+        return note
+    return f"{note[: limit - 1]}…"
 
 
 def birthday_millis(baby: Mapping[str, Any]) -> int | None:
@@ -272,13 +286,21 @@ def _classify_sleep_kind(
     """Nap or night sleep, using the app's own predicted bedtime when we have it."""
     if start_millis is None:
         return "nap"
+    start_local = _from_millis(start_millis, summary.tz)
     if summary.predicted_bedtime is not None:
-        bedtime = _to_millis(summary.predicted_bedtime)
-        if start_millis >= bedtime - _NIGHT_KIND_SLACK_MINUTES * 60_000:
+        # The prediction covers the day containing "now". A sleep that started
+        # before it — the night sleep that is still running after midnight —
+        # must be compared against the bedtime of its own day, not today's.
+        bedtime = summary.predicted_bedtime
+        days_back = (bedtime.astimezone(summary.tz).date() - start_local.date()).days
+        if days_back:
+            bedtime = bedtime - timedelta(days=days_back)
+        if start_millis >= _to_millis(bedtime) - _NIGHT_KIND_SLACK_MINUTES * 60_000:
             return "night"
-        return "nap"
-    hour = _from_millis(start_millis, summary.tz).astimezone(summary.tz).hour
-    return "night" if hour >= 18 or hour < 6 else "nap"
+        # The small hours belong to the night even when they are past midnight
+        # and therefore "before" the day's bedtime.
+        return "nap" if 6 <= start_local.hour < 18 else "night"
+    return "night" if start_local.hour >= 18 or start_local.hour < 6 else "nap"
 
 
 # ---------------------------------------------------------------------------

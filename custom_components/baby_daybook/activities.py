@@ -26,7 +26,7 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .const import FEEDING_TYPES, TYPE_DIAPER, TYPE_SLEEPING
+from .const import FEEDING_TYPES, TIMED_TYPES, TYPE_DIAPER, TYPE_SLEEPING
 
 __all__ = [
     "activity_moment",
@@ -70,7 +70,6 @@ def normalize_activity(record: Mapping[str, Any]) -> dict[str, Any]:
     """Turn one Firestore activity row into the integration's internal shape."""
     start = coerce_int(record.get("startMillis"))
     raw_end = coerce_int(record.get("endMillis"))
-    in_progress = coerce_bool(record.get("inProgress"))
     pause = coerce_int(record.get("pauseMillis"), coerce_int(record.get("pausedMillis"), 0)) or 0
 
     # A running timer is (inProgress=1, endMillis=0) or a missing end. Both mean
@@ -78,12 +77,17 @@ def normalize_activity(record: Mapping[str, Any]) -> dict[str, Any]:
     end: int | None = raw_end
     if end is not None and (end <= 0 or (start is not None and end < start)):
         end = None
-    if end is not None and in_progress:
-        # The app can leave inProgress set on a row that already carries an end
-        # while a pause is pending; the end wins, which is what the UI shows.
-        in_progress = False
+    # "No usable end" only means "running" for the types the app runs a timer
+    # for. An untimed entry — a bottle logged with a time and nothing else — has
+    # no end either, but it is a finished record: treating it as running hides it
+    # from last_feeding, feeds_today and the daily volume. The app's own
+    # `inProgress` flag is redundant here (it is set exactly when a timed row has
+    # no end yet) and is not consulted for the untimed types, where the SDK
+    # ignores it too.
+    in_progress = end is None and str(record.get("type")) in TIMED_TYPES
 
-    duration = coerce_int(record.get("duration"))
+    stored_duration = coerce_int(record.get("duration"))
+    duration = stored_duration
     if end is not None and duration in (None, 0):
         duration = max(0, end - (start or end))
     if end is None:
@@ -94,10 +98,14 @@ def normalize_activity(record: Mapping[str, Any]) -> dict[str, Any]:
         "type": record.get("type"),
         "startMillis": start,
         "endMillis": end,
-        "inProgress": in_progress or end is None,
+        "inProgress": in_progress,
         "deleted": coerce_bool(record.get("deleted")),
         "pauseMillis": pause,
         "duration": duration,
+        # The app's own duration field, kept separately: for a finished activity
+        # it is authoritative (pauses already removed), while `duration` above
+        # falls back to the timestamp span.
+        "storedDuration": stored_duration,
         "amount": record.get("amount"),
         "amountUnit": record.get("amountUnit"),
         "volume": record.get("volume"),
@@ -134,7 +142,13 @@ def is_running(activity: Mapping[str, Any]) -> bool:
 
 
 def sleep_duration_minutes(activity: Mapping[str, Any], now_millis: int | None = None) -> float | None:
-    """Completed duration in minutes, or the elapsed time for a running timer."""
+    """Completed duration in minutes, or the elapsed time for a running timer.
+
+    A finished activity uses the duration the app stored — the SDK prefers that
+    field over the timestamp span, and it is the only one that accounts for
+    pauses the app did not record in ``pauseMillis``. The span (minus
+    ``pauseMillis``) is the fallback for rows that carry no duration.
+    """
     start = coerce_int(activity.get("startMillis"))
     if start is None:
         return None
@@ -142,7 +156,11 @@ def sleep_duration_minutes(activity: Mapping[str, Any], now_millis: int | None =
     if end is None:
         if now_millis is None:
             return None
-        end = now_millis
+        pause = coerce_int(activity.get("pauseMillis"), 0) or 0
+        return max(0.0, (now_millis - start - pause) / 60000)
+    stored = coerce_int(activity.get("storedDuration"))
+    if stored:
+        return max(0.0, stored / 60000)
     pause = coerce_int(activity.get("pauseMillis"), 0) or 0
     return max(0.0, (end - start - pause) / 60000)
 
