@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Node — the SDK clone under tools/golden is dev-only tooling used to
+# regenerate tests/golden/expected.json, never shipped.
+node_modules/
+tools/golden/node_modules/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+*.log
