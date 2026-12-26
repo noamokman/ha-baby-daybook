@@ -76,4 +76,5 @@ class SleepingNowBinarySensor(BabyDaybookEntity, BinarySensorEntity):
             "predicted_bedtime": (
                 summary.predicted_bedtime.isoformat() if summary.predicted_bedtime else None
             ),
+            **self._freshness_attributes(),
         }

@@ -625,8 +625,24 @@ async def test_a_failed_child_read_does_not_withhold_the_other_children(hass, mo
 
     assert entry.runtime_data.coordinator.last_update_success is True
     # The readable child got the new row; the unreadable one keeps what it had.
-    assert hass.states.get("sensor.adam_bottle_volume_today").state == "180.0"
-    assert hass.states.get("sensor.oren_bottle_volume_today").state == "150.0"
+    adam = hass.states.get("sensor.adam_bottle_volume_today")
+    oren = hass.states.get("sensor.oren_bottle_volume_today")
+    assert adam.state == "180.0"
+    assert oren.state == "150.0"
+    # ...and says so: a held payload must not look like a fresh reading.
+    assert adam.attributes["data_stale"] is False
+    assert adam.attributes["data_stale_since"] is None
+    assert oren.attributes["data_stale"] is True
+    assert oren.attributes["data_stale_since"] is not None
+    assert hass.states.get("binary_sensor.oren_sleeping_now").attributes["data_stale"] is True
+
+    # The flag clears as soon as a poll reads the child again.
+    HalfBrokenRowsApi.broken = False
+    await _refresh(entry, hass)
+    oren = hass.states.get("sensor.oren_bottle_volume_today")
+    assert oren.state == "180.0"
+    assert oren.attributes["data_stale"] is False
+    assert oren.attributes["data_stale_since"] is None
 
 
 async def test_a_failed_profile_read_keeps_the_held_baby(hass, monkeypatch):

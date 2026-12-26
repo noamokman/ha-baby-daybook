@@ -286,6 +286,14 @@ class BabyDaybookSensor(BabyDaybookEntity, SensorEntity):
         summary = self.summary
         if summary is None:
             return None
+        # Freshness is reported on every reading, not only the ones that already
+        # carry attributes: an automation needs it wherever it reads a value.
+        return {**(self._reading_attributes() or {}), **self._freshness_attributes()}
+
+    def _reading_attributes(self) -> dict | None:
+        summary = self.summary
+        if summary is None:
+            return None
         if self.entity_description.requires_prediction:
             return self._prediction_attributes()
         if self.entity_description.key == "last_daily_note":

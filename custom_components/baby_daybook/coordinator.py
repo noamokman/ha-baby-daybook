@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -52,6 +52,10 @@ class BabyData:
     last_seen_millis: int = 0
     metadata_fetched_at: datetime | None = None
     summary: BabySummary | None = None
+    # Set while this baby's payload is held from an earlier poll because a read
+    # for it failed. Nothing else hides the age of a held payload: the update
+    # itself succeeds, so entities report it as an attribute.
+    stale_since: datetime | None = None
 
     @property
     def name(self) -> str:
@@ -187,8 +191,12 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                     _LOGGER.debug("Baby Daybook: skipping %s, could not be read: %s", uid, err)
                     failures.append(err)
                     continue
-                _LOGGER.debug("Baby Daybook: keeping the last good payload for %s: %s", uid, err)
-                data.babies[uid] = held
+                stale_since = held.stale_since or now
+                _LOGGER.debug(
+                    "Baby Daybook: keeping the last good payload for %s (stale since %s): %s",
+                    uid, stale_since.isoformat(), err,
+                )
+                data.babies[uid] = replace(held, stale_since=stale_since)
                 continue
             data.babies[uid] = baby
 

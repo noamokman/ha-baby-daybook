@@ -64,6 +64,22 @@ class BabyDaybookEntity(CoordinatorEntity[BabyDaybookCoordinator]):
             configuration_url="https://babydaybook.app",
         )
 
+    def _freshness_attributes(self) -> dict[str, Any]:
+        """Say whether this baby's payload came from this poll or an earlier one.
+
+        A read that fails for one baby only affects that baby: the payload it
+        already had stays published so the other babies are not held back, and
+        the update as a whole still succeeds. Without these attributes nothing
+        downstream could tell a held reading from a fresh one.
+        """
+        baby = self.baby
+        if baby is None:
+            return {}
+        return {
+            "data_stale": baby.stale_since is not None,
+            "data_stale_since": baby.stale_since.isoformat() if baby.stale_since else None,
+        }
+
     def _prediction_attributes(self) -> dict[str, Any]:
         """Extra attributes shared by the prediction entities."""
         summary = self.summary
