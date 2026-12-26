@@ -2,3 +2,8 @@ pytest-homeassistant-custom-component==0.13.375
 pytest==9.0.3
 pytest-asyncio==1.4.0
 ruff==0.14.6
+# HA 2026.10.4 pins habluetooth==7.1.2, and pytest-homeassistant-custom-component's
+# autouse bluetooth fixture patches habluetooth.util.recover_adapter, which newer
+# habluetooth releases no longer expose. Without this pin every test errors at
+# fixture setup instead of running.
+habluetooth==7.1.2
