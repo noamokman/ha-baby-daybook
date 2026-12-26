@@ -28,6 +28,7 @@ from .const import (
     DEFAULT_POLL_INTERVAL,
     DOMAIN,
     QUERY_PAGE_SIZE,
+    RECONCILE_WINDOW,
 )
 from .summary import BabySummary
 
@@ -168,21 +169,55 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         return data
 
     async def _async_refresh_activities(self, baby: BabyData, now: datetime) -> None:
-        """Backfill once, then only fetch rows newer than the newest we hold."""
+        """Re-read a rolling window of activities and merge it into the held rows.
+
+        The backend can only be filtered on ``startMillis`` — there is no
+        modification-time cursor to poll on — so a query limited to rows newer
+        than the newest one we hold can never notice an edit to, or a deletion
+        of, an older row. Everything that started within ``RECONCILE_WINDOW`` is
+        therefore re-read on every poll, which makes those rows visible again;
+        a held row inside the re-read range that the backend does not return any
+        more was deleted in the app, so it is dropped instead of lingering in
+        the summaries until the next reload.
+        """
         if baby.last_seen_millis == 0:
             since = int((now - timedelta(days=BACKFILL_DAYS)).timestamp() * 1000)
         else:
-            since = baby.last_seen_millis
+            # Never narrow the range to the cursor: the rolling window is what
+            # brings back the rows the app may have changed since the last poll.
+            window_start = int((now - RECONCILE_WINDOW).timestamp() * 1000)
+            since = min(baby.last_seen_millis, window_start)
 
         rows = await self.api.async_list_activities_since(
             self.session, baby.uid, since, limit=QUERY_PAGE_SIZE
         )
-        if not rows:
-            return
 
-        # Rows are re-read from the newest start onwards (see the cursor note
-        # below), so an existing uid must be REPLACED, not skipped: a timer that
-        # was running when it first arrived gets its endMillis in a later poll.
+        starts = [int(row.get("startMillis") or 0) for row in rows]
+        # A page shorter than the limit is the complete answer for everything
+        # after `since`, so a held row above `since` that is missing from it was
+        # deleted. A full page may have been truncated, so it only proves the
+        # range from its oldest row upwards: all rows are returned newest-first,
+        # so nothing between the oldest row shown and now can be missing from it.
+        covered_from = since + 1 if len(rows) < QUERY_PAGE_SIZE else min(starts)
+        returned = {str(row.get("uid")) for row in rows}
+        kept = [
+            activity
+            for activity in baby.activities
+            if int(activity.get("startMillis") or 0) < covered_from
+            or str(activity.get("uid")) in returned
+        ]
+        if len(kept) != len(baby.activities):
+            _LOGGER.debug(
+                "%s: %s activities were deleted in the app",
+                baby.uid,
+                len(baby.activities) - len(kept),
+            )
+            baby.activities = kept
+
+        # Rows inside the re-read range arrive again every poll, so an existing
+        # uid must be REPLACED, not skipped: a timer that was running when it
+        # first arrived gets its endMillis in a later poll, and an edited row
+        # gets its new values.
         index = {str(activity.get("uid")): position for position, activity in enumerate(baby.activities)}
         for row in rows:
             key = str(row.get("uid"))
@@ -193,10 +228,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 baby.activities.append(row)
         baby.activities.sort(key=lambda activity: activity.get("startMillis") or 0)
 
-        newest = max((int(row.get("startMillis") or 0) for row in rows), default=0)
-        # The cursor is the newest START (minus a millisecond): the query is
-        # `startMillis > cursor`, so re-reading that row next poll is how a
-        # running timer picks up its end.
+        newest = max(starts, default=0)
         if newest:
             baby.last_seen_millis = newest - 1
 

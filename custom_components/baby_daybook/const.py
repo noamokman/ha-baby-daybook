@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Final
 
 DOMAIN: Final = "baby_daybook"
@@ -46,8 +47,15 @@ DEFAULT_POLL_INTERVAL: Final = 60
 MIN_POLL_INTERVAL: Final = 30
 MAX_POLL_INTERVAL: Final = 3600
 
-# Backfill window fetched once at setup, then only new rows are polled.
+# Backfill window fetched once at setup.
 BACKFILL_DAYS: Final = 7
+# Every poll re-reads the activities that started within this window, on top of
+# anything newer. The backend can only be filtered on `startMillis` (there is no
+# modification-time cursor), so a row edited or deleted in the app after it was
+# first fetched stays invisible to a "newer than the newest row we hold" query.
+# 48 hours is long enough to cover a correction to any entry of the current day
+# and the night before it.
+RECONCILE_WINDOW: Final = timedelta(hours=48)
 # Firestore page size for `documents:runQuery` (the REST maximum is 1000).
 QUERY_PAGE_SIZE: Final = 300
 

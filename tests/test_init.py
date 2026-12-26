@@ -250,9 +250,11 @@ async def test_polling_keeps_the_cursor_and_the_metadata_cache(hass, monkeypatch
     await hass.async_block_till_done()
 
     assert len(api.calls) == 2
-    # Incremental: the second query asks for rows newer than the newest one we
-    # already hold, instead of re-reading the whole backfill window.
+    # Incremental, but never narrower than the rolling reconcile window: the
+    # rows a correction or a deletion could touch come back on every poll.
+    oldest_held = min(int(row["startMillis"]) for row in ACTIVITIES)
     assert api.calls[1][2] > first_since
+    assert api.calls[1][2] <= oldest_held - 1
     # Growth, teething and daily notes are cached between metadata refreshes.
     assert (api.growth_calls, api.collection_calls) == metadata_calls
 
@@ -324,3 +326,82 @@ async def test_options_flow_offers_every_baby_on_the_account(hass, monkeypatch):
 
 def _selector(schema, key):
     return next(value for marker, value in schema.schema.items() if str(marker) == key)
+
+
+class MutableApi(FakeApi):
+    """FakeApi whose rows the test can edit or delete between polls."""
+
+    rows: ClassVar[list[dict]] = []
+
+    async def async_list_activities_since(self, session, baby_uid, since, limit=None):
+        self.calls.append(("activities", baby_uid, since, limit))
+        return [dict(row) for row in self.rows]
+
+
+async def _refresh(entry, hass):
+    await entry.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+
+async def test_activity_deleted_in_the_app_leaves_the_summaries(hass, monkeypatch):
+    """Deleting an entry must reach HA on the next poll, not on the next reload."""
+    MutableApi.rows[:] = [dict(row) for row in ACTIVITIES]
+    entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+
+    # The bottle is removed in the app; it is older than the newest row, so a
+    # cursor-only query would never ask for it again.
+    MutableApi.rows[:] = [row for row in MutableApi.rows if row["uid"] != "a2"]
+    await _refresh(entry, hass)
+
+    babies = entry.runtime_data.coordinator.data.babies
+    assert [row["uid"] for row in babies[ADAM["uid"]].activities] == ["a1", "a3"]
+    assert hass.states.get("sensor.adam_bottle_volume_today").state in ("0.0", "0")
+
+
+async def test_activity_edited_in_the_app_replaces_the_held_row(hass, monkeypatch):
+    """A corrected end time is re-read even though its start did not change."""
+    MutableApi.rows[:] = [dict(row) for row in ACTIVITIES]
+    entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
+    before = hass.states.get("sensor.adam_sleep_today").state
+
+    for row in MutableApi.rows:
+        if row["uid"] == "a1":
+            row["endMillis"] = millis(11, 0)  # the nap was 30 minutes longer
+    await _refresh(entry, hass)
+
+    assert hass.states.get("sensor.adam_sleep_today").state != before
+    held = entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities
+    assert next(row for row in held if row["uid"] == "a1")["endMillis"] == millis(11, 0)
+
+
+async def test_rows_older_than_a_full_page_are_kept(hass, monkeypatch):
+    """A truncated page proves nothing about the rows below its oldest entry."""
+    old = {"uid": "old", "type": "bottle", "startMillis": millis(9, 0),
+           "endMillis": millis(9, 15), "amount": 100, "amountUnit": "ml"}
+    later = [
+        {"uid": f"n{index:03d}", "type": "diaper_change", "startMillis": millis(10, 0) + index * 1000,
+         "endMillis": millis(10, 0) + index * 1000 + 1000, "pee": 1, "poo": 0}
+        for index in range(300)  # exactly the page size: the page below "old" may be cut off
+    ]
+    MutableApi.rows[:] = [old, *later]
+    entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
+
+    del MutableApi.rows[0]  # "old" is still held but the full page no longer shows it
+    await _refresh(entry, hass)
+
+    babies = entry.runtime_data.coordinator.data.babies
+    uids = [row["uid"] for row in babies[ADAM["uid"]].activities]
+    assert "old" in uids
+
+
+async def test_the_whole_window_deleted_in_the_app_clears_the_rows(hass, monkeypatch):
+    """An empty (complete) page means every held row in the window is gone."""
+    MutableApi.rows[:] = [dict(row) for row in ACTIVITIES]
+    entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
+    assert entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities
+
+    MutableApi.rows.clear()
+    await _refresh(entry, hass)
+
+    assert entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities == []
