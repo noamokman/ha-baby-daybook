@@ -88,7 +88,7 @@ def normalize_activity(record: Mapping[str, Any]) -> dict[str, Any]:
 
     stored_duration = coerce_int(record.get("duration"))
     duration = stored_duration
-    if end is not None and duration in (None, 0):
+    if end is not None and duration is None:
         duration = max(0, end - (start or end))
     if end is None:
         duration = None
@@ -147,7 +147,9 @@ def sleep_duration_minutes(activity: Mapping[str, Any], now_millis: int | None =
     A finished activity uses the duration the app stored — the SDK prefers that
     field over the timestamp span, and it is the only one that accounts for
     pauses the app did not record in ``pauseMillis``. The span (minus
-    ``pauseMillis``) is the fallback for rows that carry no duration.
+    ``pauseMillis``) is the fallback for rows that carry no duration. A stored
+    ``0`` is a duration, not a missing value: the SDK's ``duration ?? span``
+    keeps it, so this does too.
     """
     start = coerce_int(activity.get("startMillis"))
     if start is None:
@@ -159,7 +161,7 @@ def sleep_duration_minutes(activity: Mapping[str, Any], now_millis: int | None =
         pause = coerce_int(activity.get("pauseMillis"), 0) or 0
         return max(0.0, (now_millis - start - pause) / 60000)
     stored = coerce_int(activity.get("storedDuration"))
-    if stored:
+    if stored is not None:
         return max(0.0, stored / 60000)
     pause = coerce_int(activity.get("pauseMillis"), 0) or 0
     return max(0.0, (end - start - pause) / 60000)

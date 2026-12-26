@@ -117,6 +117,22 @@ def test_stored_duration_beats_the_timestamp_span():
     assert sleep_duration_minutes(activity) == 50.0
 
 
+def test_a_stored_zero_duration_is_a_duration_not_a_missing_value():
+    """`duration ?? span` keeps 0: only a *missing* duration falls back."""
+    activity = normalize_activity(
+        {
+            "uid": "a",
+            "type": "sleeping",
+            "startMillis": 0,
+            "endMillis": 6_000_000,
+            "duration": 0,
+        }
+    )
+    assert activity["storedDuration"] == 0
+    assert activity["duration"] == 0
+    assert sleep_duration_minutes(activity) == 0.0
+
+
 def test_diaper_flags_are_booleans():
     activity = normalize_activity(
         {"uid": "a", "type": "diaper_change", "startMillis": 1000, "pee": 1, "poo": "1"}
