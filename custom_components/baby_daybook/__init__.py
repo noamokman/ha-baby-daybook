@@ -74,6 +74,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
     api = BabyDaybookApi(websession, on_token_refreshed=_persist_refresh_token)
 
     options = entry.options or {}
+    # What the coordinator below is built from, taken *before* the first refresh:
+    # an options save during that refresh must not be recorded as if the running
+    # coordinator had been built from it (see the check at the end of setup).
+    setup_snapshot = _setup_snapshot(entry)
     coordinator = BabyDaybookCoordinator(
         hass,
         api=api,
@@ -98,10 +102,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
         api=api,
         session=session,
         coordinator=coordinator,
-        setup_snapshot=_setup_snapshot(entry),
+        setup_snapshot=setup_snapshot,
     )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    if _setup_snapshot(entry) != setup_snapshot:
+        # Options were saved while the first refresh was in flight: the
+        # coordinator runs the older ones and no update listener existed to catch
+        # the change, so nothing would ever compare them again. Set the entry up
+        # again, from the options it now has.
+        hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
     return True
 
 

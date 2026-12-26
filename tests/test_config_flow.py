@@ -210,9 +210,32 @@ async def test_options_flow_suggests_the_saved_nap_override(hass):
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
     # Reopening the form has to show the saved override: a blank field would be
-    # submitted as "no override" and silently drop it.
-    assert _default(result["data_schema"], CONF_NAP_COUNT) == 2
+    # submitted as "no override" and silently drop it. It is a *suggested* value
+    # rather than a default, so leaving the field alone clears it instead of
+    # restoring it (and a default of None fails the number selector).
+    assert _suggested(result["data_schema"], CONF_NAP_COUNT) == 2
     assert _default(result["data_schema"], CONF_POLL_INTERVAL) == 120
+
+
+async def test_options_flow_saves_without_a_nap_override(hass):
+    """The optional nap count may be left alone, with or without a saved value."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user-123",
+        data={CONF_EMAIL: "noam@example.com", CONF_REFRESH_TOKEN: "r", CONF_USER_ID: "user-123",
+              CONF_BABIES: ["adam0001"]},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert _suggested(result["data_schema"], CONF_NAP_COUNT) is None
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_POLL_INTERVAL: 120}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_POLL_INTERVAL] == 120
+    assert CONF_NAP_COUNT not in entry.options
 
 
 def _default(schema, key):
@@ -221,6 +244,11 @@ def _default(schema, key):
         return marker.default()
     except TypeError:  # no default suggested for this field
         return None
+
+
+def _suggested(schema, key):
+    marker = next(marker for marker in schema.schema if str(marker) == key)
+    return (marker.description or {}).get("suggested_value")
 
 
 async def test_options_flow_stores_interval_and_nap_count(hass):

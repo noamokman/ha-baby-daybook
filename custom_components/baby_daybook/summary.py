@@ -252,7 +252,9 @@ def _fill_sleep(
         summary.sleeping_now = True
         start = coerce_int(current.get("startMillis"))
         summary.asleep_since = _from_millis(start, summary.tz) if start else None
-        summary.sleep_kind = _classify_sleep_kind(summary, start, sleeps)
+        summary.sleep_kind = _classify_sleep_kind(
+            summary, start, sleeps, _from_millis(now_millis, summary.tz)
+        )
 
     if sleeps:
         last = sleeps[-1]
@@ -281,7 +283,10 @@ def _fill_sleep(
 
 
 def _classify_sleep_kind(
-    summary: BabySummary, start_millis: int | None, sleeps: Sequence[Mapping[str, Any]]
+    summary: BabySummary,
+    start_millis: int | None,
+    sleeps: Sequence[Mapping[str, Any]],
+    now: datetime,
 ) -> str:
     """Nap or night sleep, using the app's own predicted bedtime when we have it."""
     if start_millis is None:
@@ -297,9 +302,14 @@ def _classify_sleep_kind(
             bedtime = bedtime - timedelta(days=days_back)
         if start_millis >= _to_millis(bedtime) - _NIGHT_KIND_SLACK_MINUTES * 60_000:
             return "night"
-        # The small hours belong to the night even when they are past midnight
-        # and therefore "before" the day's bedtime.
-        return "nap" if 6 <= start_local.hour < 18 else "night"
+        # Before that day's bedtime the prediction says nap, and it knows this
+        # baby's schedule better than the hour does. Only two things it cannot
+        # express override it: a sleep that has already crossed midnight (it is
+        # that night's sleep, however early it began) and the small hours of the
+        # day it started on.
+        if start_local.date() < now.astimezone(summary.tz).date():
+            return "night"
+        return "night" if start_local.hour < 6 else "nap"
     return "night" if start_local.hour >= 18 or start_local.hour < 6 else "nap"
 
 

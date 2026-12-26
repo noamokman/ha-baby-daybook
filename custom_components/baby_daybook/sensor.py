@@ -22,6 +22,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
+from homeassistant.util import dt as dt_util
 
 from . import BabyDaybookConfigEntry
 from .entity import BabyDaybookEntity
@@ -247,6 +248,18 @@ class BabyDaybookSensor(BabyDaybookEntity, SensorEntity):
         if summary is None:
             return None
         return self.entity_description.value_fn(summary)
+
+    @property
+    def last_reset(self) -> datetime | None:
+        """Local midnight, for the daily total that restarts there.
+
+        The value is recomputed from today's records, so without a reset
+        timestamp Home Assistant reads the drop at midnight as a negative
+        adjustment and the long-term sum loses the previous day's volume.
+        """
+        if self.entity_description.state_class != SensorStateClass.TOTAL:
+            return None
+        return dt_util.start_of_local_day()
 
     @property
     def extra_state_attributes(self) -> dict | None:

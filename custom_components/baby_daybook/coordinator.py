@@ -194,16 +194,16 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
 
         starts = [int(row.get("startMillis") or 0) for row in rows]
         # A page shorter than the limit is the complete answer for everything
-        # after `since`, so a held row above `since` that is missing from it was
-        # deleted. A full page may have been truncated, so it only proves the
-        # range from its oldest row upwards: all rows are returned newest-first,
-        # so nothing between the oldest row shown and now can be missing from it.
-        covered_from = since + 1 if len(rows) < QUERY_PAGE_SIZE else min(starts)
+        # after `since`. A full page may have been truncated, so it only proves
+        # the range at or above its oldest row — and rows sharing that oldest
+        # start could be the ones the limit cut off, so the boundary counts as
+        # proven. A held row is dropped only above it.
+        boundary = since if len(rows) < QUERY_PAGE_SIZE else min(starts)
         returned = {str(row.get("uid")) for row in rows}
         kept = [
             activity
             for activity in baby.activities
-            if int(activity.get("startMillis") or 0) < covered_from
+            if int(activity.get("startMillis") or 0) <= boundary
             or str(activity.get("uid")) in returned
         ]
         if len(kept) != len(baby.activities):

@@ -104,6 +104,16 @@ def test_sleep_starting_after_midnight_is_the_night_sleep():
     assert result.sleep_kind == "night"
 
 
+def test_evening_sleep_before_the_predicted_bedtime_is_a_nap():
+    """The prediction outranks the hour: an early evening sleep is still a nap."""
+    result = summary(
+        activities=[activity("sleeping", at(18, 0), inProgress=1, endMillis=0)],
+        nap_count_override=2,  # a later bedtime (19:45): 18:00 is before it
+    )
+    assert result.predicted_bedtime.strftime("%H:%M") == "19:45"
+    assert result.sleep_kind == "nap"
+
+
 def test_untimed_feed_still_counts_today():
     """A bottle with no end is a finished record, not a live timer."""
     result = summary(activities=[activity("bottle", at(9, 0), amount=120, amountUnit="ml")])

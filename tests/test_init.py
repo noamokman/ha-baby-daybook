@@ -405,3 +405,64 @@ async def test_the_whole_window_deleted_in_the_app_clears_the_rows(hass, monkeyp
     await _refresh(entry, hass)
 
     assert entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities == []
+
+
+async def test_rows_tied_with_a_full_page_boundary_are_kept(hass, monkeypatch):
+    """A row sharing the oldest returned start may be one the limit cut off."""
+    boundary = millis(10, 0)
+    tied = {"uid": "tied", "type": "bottle", "startMillis": boundary,
+            "endMillis": boundary + 60_000, "amount": 50, "amountUnit": "ml"}
+    page = [
+        {"uid": f"n{index:03d}", "type": "diaper_change", "startMillis": boundary + (index + 1) * 1000,
+         "endMillis": boundary + (index + 1) * 1000 + 1000, "pee": 1, "poo": 0}
+        for index in range(299)
+    ] + [{"uid": "tied-page", "type": "diaper_change", "startMillis": boundary,
+          "endMillis": boundary + 1000, "pee": 1, "poo": 0}]
+    MutableApi.rows[:] = [tied, *page]
+    entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
+
+    MutableApi.rows[:] = page  # a full page that no longer shows "tied"
+    await _refresh(entry, hass)
+
+    uids = [row["uid"] for row in entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities]
+    assert "tied" in uids
+
+
+async def test_bottle_volume_declares_its_daily_reset(hass, monkeypatch):
+    """A daily total needs its reset time, or statistics read midnight as a drop."""
+    await setup_entry(hass, monkeypatch)
+
+    state = hass.states.get("sensor.adam_bottle_volume_today")
+    assert state.attributes["state_class"] == "total"
+    reset = datetime.fromisoformat(state.attributes["last_reset"])
+    assert (reset.hour, reset.minute, reset.second) == (0, 0, 0)
+    assert reset.date() == datetime.now(TZ).date()
+
+
+async def test_options_saved_during_setup_are_not_lost(hass, monkeypatch):
+    """Options saved while the first refresh is in flight must still take effect."""
+    saved: list[bool] = []
+
+    class SavingApi(FakeApi):
+        async def async_list_babies(self, session):
+            # Same effect as the options dialog saving mid-setup: an update that
+            # lands before the entry registered its update listener.
+            if not saved:
+                saved.append(True)
+                hass.config_entries.async_update_entry(entry, options={CONF_POLL_INTERVAL: 120})
+            return await super().async_list_babies(session)
+
+    await hass.config.async_set_time_zone("Asia/Jerusalem")
+    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", SavingApi)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="noam@example.com",
+        data={CONF_REFRESH_TOKEN: "r", CONF_USER_ID: "u", CONF_BABIES: [ADAM["uid"]]},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.options[CONF_POLL_INTERVAL] == 120
+    # The reload ran: the coordinator now runs the options the entry holds.
+    assert entry.runtime_data.coordinator.update_interval.total_seconds() == 120

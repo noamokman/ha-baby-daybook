@@ -226,7 +226,13 @@ class BabyDaybookOptionsFlow(OptionsFlow):
                 default=entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL),
             ): vol.All(vol.Coerce(int), vol.Range(min=MIN_POLL_INTERVAL, max=MAX_POLL_INTERVAL)),
             vol.Optional(
-                CONF_NAP_COUNT, default=entry.options.get(CONF_NAP_COUNT)
+                CONF_NAP_COUNT,
+                # A suggested value, not a default: a default is applied to the
+                # submitted form even when the field is left alone, and the
+                # number selector rejects the None that "no override saved"
+                # would then insert — saving the form would fail. It also lets
+                # the field be cleared, which a default would restore.
+                description={"suggested_value": entry.options.get(CONF_NAP_COUNT)},
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
                     min=0,
