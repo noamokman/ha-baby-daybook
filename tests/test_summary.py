@@ -114,6 +114,28 @@ def test_evening_sleep_before_the_predicted_bedtime_is_a_nap():
     assert result.sleep_kind == "nap"
 
 
+def test_a_sleep_that_crossed_midnight_is_night_without_a_prediction():
+    """The date rule holds when there is no bedtime to compare against either."""
+    baby = {**ADAM, "birthdayMillis": millis(datetime(2026, 11, 1, tzinfo=TZ))}
+    result = build_summary(
+        baby,
+        activities=[
+            activity("sleeping", millis(datetime(2026, 12, 26, 17, 30, tzinfo=TZ)),
+                     inProgress=1, endMillis=0)
+        ],
+        now=datetime(2026, 12, 27, 0, 30, tzinfo=TZ),
+        tz=TZ,
+    )
+    assert result.predicted_bedtime is None  # the fallback is what decides
+    assert result.sleep_kind == "night"
+
+
+def test_day_start_is_the_summarys_local_midnight():
+    """Daily totals carry the day they were computed for, whatever the clock says."""
+    result = build_summary(ADAM, now=datetime(2026, 12, 26, 23, 59, tzinfo=TZ), tz=TZ)
+    assert result.day_start == datetime(2026, 12, 26, 0, 0, tzinfo=TZ)
+
+
 def test_untimed_feed_still_counts_today():
     """A bottle with no end is a finished record, not a live timer."""
     result = summary(activities=[activity("bottle", at(9, 0), amount=120, amountUnit="ml")])

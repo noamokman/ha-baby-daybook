@@ -88,6 +88,11 @@ class BabySummary:
     sleeping_now: bool = False
     asleep_since: datetime | None = None
     sleep_kind: str | None = None
+    # Local midnight of the day this summary describes. The daily values are
+    # computed against it, so entities that describe a daily total must report it
+    # as their reset time rather than re-reading the clock (a poll that runs
+    # across midnight still publishes the previous day).
+    day_start: datetime | None = None
 
     last_sleep_started: datetime | None = None
     last_sleep_duration_minutes: float | None = None
@@ -156,6 +161,7 @@ def build_summary(
     birthday = birthday_millis(baby)
 
     summary = BabySummary(uid=uid, name=name, tz=tz)
+    summary.day_start = _from_millis(today_start, tz)
 
     if birthday:
         summary.age_days = max(0, math_floor_days(birthday, now_millis))
@@ -292,6 +298,10 @@ def _classify_sleep_kind(
     if start_millis is None:
         return "nap"
     start_local = _from_millis(start_millis, summary.tz)
+    # A sleep that started on an earlier local day has crossed midnight: it is
+    # that night's sleep whatever hour it began — a 17:30 start that is still
+    # running at 00:30 is not a nap.
+    crossed_midnight = start_local.date() < now.astimezone(summary.tz).date()
     if summary.predicted_bedtime is not None:
         # The prediction covers the day containing "now". A sleep that started
         # before it — the night sleep that is still running after midnight —
@@ -304,13 +314,10 @@ def _classify_sleep_kind(
             return "night"
         # Before that day's bedtime the prediction says nap, and it knows this
         # baby's schedule better than the hour does. Only two things it cannot
-        # express override it: a sleep that has already crossed midnight (it is
-        # that night's sleep, however early it began) and the small hours of the
-        # day it started on.
-        if start_local.date() < now.astimezone(summary.tz).date():
-            return "night"
-        return "night" if start_local.hour < 6 else "nap"
-    return "night" if start_local.hour >= 18 or start_local.hour < 6 else "nap"
+        # express override it: a sleep that already crossed midnight and the
+        # small hours of the day it started on.
+        return "night" if crossed_midnight or start_local.hour < 6 else "nap"
+    return "night" if crossed_midnight or start_local.hour >= 18 or start_local.hour < 6 else "nap"
 
 
 # ---------------------------------------------------------------------------

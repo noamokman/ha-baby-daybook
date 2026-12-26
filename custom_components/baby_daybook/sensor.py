@@ -22,7 +22,6 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
-from homeassistant.util import dt as dt_util
 
 from . import BabyDaybookConfigEntry
 from .entity import BabyDaybookEntity
@@ -251,15 +250,18 @@ class BabyDaybookSensor(BabyDaybookEntity, SensorEntity):
 
     @property
     def last_reset(self) -> datetime | None:
-        """Local midnight, for the daily total that restarts there.
+        """The local day the daily total belongs to, for Home Assistant statistics.
 
-        The value is recomputed from today's records, so without a reset
+        The value is recomputed from that day's records, so without a reset
         timestamp Home Assistant reads the drop at midnight as a negative
-        adjustment and the long-term sum loses the previous day's volume.
+        adjustment and the long-term sum loses the previous day's volume. It
+        comes from the summary rather than the wall clock: a poll that is still
+        running across midnight publishes the previous day's total.
         """
         if self.entity_description.state_class != SensorStateClass.TOTAL:
             return None
-        return dt_util.start_of_local_day()
+        summary = self.summary
+        return summary.day_start if summary else None
 
     @property
     def extra_state_attributes(self) -> dict | None:

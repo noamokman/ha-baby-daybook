@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import ClassVar
 from zoneinfo import ZoneInfo
 
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.baby_daybook.const import (
@@ -437,6 +438,35 @@ async def test_bottle_volume_declares_its_daily_reset(hass, monkeypatch):
     reset = datetime.fromisoformat(state.attributes["last_reset"])
     assert (reset.hour, reset.minute, reset.second) == (0, 0, 0)
     assert reset.date() == datetime.now(TZ).date()
+
+
+async def test_daily_reset_follows_the_day_the_total_was_computed_for(hass, monkeypatch):
+    """A refresh that crosses midnight still publishes the day it started in."""
+    frozen = (datetime.now(TZ) - timedelta(days=1)).replace(
+        hour=23, minute=59, second=30, microsecond=0
+    )
+
+    class FrozenTime:
+        """Only the coordinator's view of the clock: yesterday, 30s before midnight."""
+
+        DEFAULT_TIME_ZONE = dt_util.DEFAULT_TIME_ZONE
+
+        @staticmethod
+        def now() -> datetime:
+            return frozen
+
+    monkeypatch.setattr(
+        "custom_components.baby_daybook.coordinator.dt_util", FrozenTime
+    )
+    await setup_entry(hass, monkeypatch)
+
+    state = hass.states.get("sensor.adam_bottle_volume_today")
+    # Home Assistant serializes the attribute with its own offset, so compare the
+    # instant in the local zone: it must be the frozen day's midnight, and with a
+    # clock-based reset it would be today's.
+    reset = datetime.fromisoformat(state.attributes["last_reset"])
+    assert reset.astimezone(TZ) == frozen.replace(hour=0, minute=0, second=0, microsecond=0)
+    assert reset.astimezone(TZ).date() != datetime.now(TZ).date()
 
 
 async def test_options_saved_during_setup_are_not_lost(hass, monkeypatch):
