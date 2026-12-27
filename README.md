@@ -64,6 +64,19 @@ When every nap of the day is behind us, `next_nap_starts` / `next_nap_wake_up` a
 for the rest of the day: the app's forecast only covers today, and inventing tomorrow's would
 be a different (wrong) prediction.
 
+### When a reading is held
+
+A read that fails for one baby does not hold the others back. That baby keeps the payload it
+already had, and every one of its entities says so: `data_stale: true` with `data_stale_since`
+set to when the hold started, alongside the usual attributes — so an automation can tell the
+latest reading from the last good one instead of trusting both.
+
+A baby the account stops listing, or that the app no longer lets the account read, is a
+decision a retry cannot change: it is dropped rather than held, and its entities become
+`unavailable` until the account lists it again. Narrowing the selection in *Configure* reaches
+the dropped babies the same way, without waiting for a poll — and it is committed even if the
+remaining babies cannot be read at that moment, or if the session needs to be signed in again.
+
 ## How the prediction works
 
 `predictSleepSchedule` of the unofficial
@@ -116,8 +129,9 @@ in case the app's `sleepPredictionNapCount` disagrees with what your baby actual
   again.
 * **Prediction entities unavailable for a newborn or an older toddler** — expected; the app's
   schedules start at 2 months and stop at 59.
-* Before opening an issue, download **diagnostics** from the integration page: it contains the raw
-  rows, the prediction input and output, and a redacted view of everything else.
+* Before opening an issue, download **diagnostics** from the integration page: it contains the
+  raw rows for the babies the entry currently selects, the prediction input and output, and a
+  redacted view of everything else.
 
 ## Development
 
