@@ -63,6 +63,32 @@ def _setup_snapshot(entry: ConfigEntry) -> SetupSnapshot:
     )
 
 
+def baby_is_still_selected(entry: BabyDaybookConfigEntry, baby_uid: str) -> bool:
+    """Whether the entry still asks for this baby.
+
+    A save that narrows the selection reaches the entities only through the
+    reload it schedules, so an entity asked for its state in between has to
+    answer for itself: a reading for a baby the entry no longer selects cannot be
+    undone for whoever already read it.
+    """
+    # The same reading the coordinator gives the entry: the flag, or the legacy
+    # empty list that predates it, means every baby the account lists.
+    if entry.data.get(CONF_ALL_BABIES) or not entry.data.get(CONF_BABIES):
+        return True
+    return baby_uid in entry.data.get(CONF_BABIES, [])
+
+
+def scope_matches_entry(entry: BabyDaybookConfigEntry) -> bool:
+    """Whether the entry still asks for the scope its coordinator was built from.
+
+    A save can land while the platforms are being set up, and the reload it
+    schedules only takes the old scope away after entities have been served.
+    Asking this before creating or serving one keeps that window from showing
+    anything the entry no longer asks for.
+    """
+    return _setup_snapshot(entry) == entry.runtime_data.setup_snapshot
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
     """Set up Baby Daybook from a config entry."""
     session = BabyDaybookSession(
@@ -126,12 +152,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
         coordinator=coordinator,
         setup_snapshot=setup_snapshot,
     )
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Registered before the platforms go up: a save landing while they are
+    # forwarding has to start its reload immediately, not after they return.
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     if _setup_snapshot(entry) != setup_snapshot:
-        # Anything saved between the last check and the listener below landing is
-        # still only sitting in the entry: set up again, from what it now says.
-        hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
+        # Anything saved between the last check and the listener landing is still
+        # only sitting in the entry: set up again, from what it now says.
+        hass.config_entries.async_schedule_reload(entry.entry_id)
     return True
 
 
@@ -150,4 +178,6 @@ async def _async_update_listener(hass: HomeAssistant, entry: BabyDaybookConfigEn
     """
     if _setup_snapshot(entry) == entry.runtime_data.setup_snapshot:
         return
-    await hass.config_entries.async_reload(entry.entry_id)
+    # Scheduled rather than awaited: this also fires while the entry is still
+    # setting up, where the reload has to wait for that setup to finish.
+    hass.config_entries.async_schedule_reload(entry.entry_id)

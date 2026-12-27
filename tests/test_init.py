@@ -14,6 +14,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.baby_daybook.api import (
+    BabyDaybookAuthError,
     BabyDaybookConnectionError,
     BabyDaybookPermissionError,
 )
@@ -990,7 +991,10 @@ async def test_a_child_the_account_dropped_is_not_kept_by_a_failed_read(hass, mo
     entry = await setup_entry(
         hass, monkeypatch, api_class=SwappedApi, **{CONF_ALL_BABIES: True, CONF_BABIES: []}
     )
-    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+    # A reading that does not depend on the day the suite runs: the fixture's
+    # records are anchored to that day, so "today"'s bottle total is only
+    # meaningful within it.
+    assert hass.states.get("sensor.adam_age_months").state != "unavailable"
 
     SwappedApi.left = True
     await _refresh(entry, hass)
@@ -1006,3 +1010,116 @@ async def test_a_child_the_account_dropped_is_not_kept_by_a_failed_read(hass, mo
     SwappedApi.broken = False
     await _refresh(entry, hass)
     assert hass.states.get("sensor.oren_age_months").state != "unavailable"
+
+
+async def test_a_selection_narrowed_during_forwarding_is_never_published(hass, monkeypatch):
+    """A save landing while the platforms forward must create nothing for the old scope."""
+
+    published: list[str] = []
+
+    @callback
+    def _record(event: Event) -> None:
+        entity_id = str(event.data.get("entity_id", ""))
+        if entity_id.startswith(("sensor.oren", "binary_sensor.oren")):
+            published.append(entity_id)
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, _record)
+
+    class TwoBabyApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+    await hass.config.async_set_time_zone("Asia/Jerusalem")
+    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", TwoBabyApi)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="noam@example.com",
+        data={
+            CONF_REFRESH_TOKEN: "r",
+            CONF_USER_ID: "u",
+            CONF_BABIES: [ADAM["uid"], OREN["uid"]],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    forward = hass.config_entries.async_forward_entry_setups
+
+    async def _narrow_then_forward(target_entry, platforms):
+        """The save lands exactly where the finding says it can: mid-forwarding."""
+        hass.config_entries.async_update_entry(
+            target_entry, data={**target_entry.data, CONF_BABIES: [ADAM["uid"]]}
+        )
+        return await forward(target_entry, platforms)
+
+    monkeypatch.setattr(hass.config_entries, "async_forward_entry_setups", _narrow_then_forward)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # The entry was saved down to Adam while the platforms were coming up, so
+    # Oren was never created and never served.
+    assert published == []
+    assert hass.states.get("sensor.oren_age_months") is None
+    assert set(entry.runtime_data.coordinator.data.babies) == {ADAM["uid"]}
+    assert hass.states.get("sensor.adam_age_months").state != "unavailable"
+
+
+async def test_an_entity_does_not_serve_a_scope_the_entry_dropped(hass, monkeypatch):
+    """A save that has landed but not yet reloaded must not be served."""
+
+    class TwoBabyApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+    entry = await setup_entry(
+        hass,
+        monkeypatch,
+        api_class=TwoBabyApi,
+        **{CONF_BABIES: [ADAM["uid"], OREN["uid"]]},
+    )
+    assert hass.states.get("sensor.oren_age_months").state != "unavailable"
+
+    # Hold the reload the save schedules: this is about what is served in the
+    # window before it lands.
+    async def _no_reload(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(hass.config_entries, "async_reload", _no_reload)
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", lambda *a, **k: None)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_BABIES: [ADAM["uid"]]}
+    )
+
+    await _refresh(entry, hass)
+
+    assert hass.states.get("sensor.oren_age_months").state == "unavailable"
+    assert hass.states.get("sensor.adam_age_months").state != "unavailable"
+
+
+async def test_a_removal_is_committed_even_when_a_read_needs_authentication(hass, monkeypatch):
+    """Reauthentication must not keep serving a child the account stopped listing."""
+
+    class AuthFailingApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+        left = False
+        denied = False
+
+        async def async_list_baby_uids(self, session):
+            return [OREN["uid"]] if self.left else [ADAM["uid"]]
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.left and self.denied:
+                raise BabyDaybookAuthError("the session is no longer valid")
+            return await super().async_get_baby(session, baby_uid)
+
+    entry = await setup_entry(
+        hass, monkeypatch, api_class=AuthFailingApi, **{CONF_ALL_BABIES: True, CONF_BABIES: []}
+    )
+
+    AuthFailingApi.left = True
+    AuthFailingApi.denied = True
+    await _refresh(entry, hass)
+
+    coordinator = entry.runtime_data.coordinator
+    # The poll failed and reauthentication is starting, but Adam left the account
+    # and is gone from the payload a diagnostics download would report.
+    assert coordinator.last_update_success is False
+    assert coordinator.data.babies == {}

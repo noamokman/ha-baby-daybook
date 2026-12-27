@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
+
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import BabyDaybookConfigEntry
+from . import BabyDaybookConfigEntry, scope_matches_entry
 from .entity import BabyDaybookEntity
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
@@ -16,6 +20,13 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up one 'sleeping now' sensor per baby, including a baby found later."""
+    if not scope_matches_entry(entry):
+        # A save landed while the platforms were being set up; the reload it
+        # scheduled sets this up again from what the entry now asks for, so
+        # entities created from the older scope would only serve a reading
+        # nobody asked for.
+        _LOGGER.debug("Baby Daybook: the entry changed, not creating entities")
+        return
     coordinator = entry.runtime_data.coordinator
     seen: set[str] = set()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,9 +24,11 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
-from . import BabyDaybookConfigEntry
+from . import BabyDaybookConfigEntry, scope_matches_entry
 from .entity import BabyDaybookEntity
 from .summary import BabySummary, note_preview
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -206,6 +209,13 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the sensors for every baby, including a baby found after setup."""
+    if not scope_matches_entry(entry):
+        # A save landed while the platforms were being set up; the reload it
+        # scheduled sets this up again from what the entry now asks for, so
+        # entities created from the older scope would only serve a reading
+        # nobody asked for.
+        _LOGGER.debug("Baby Daybook: the entry changed, not creating entities")
+        return
     coordinator = entry.runtime_data.coordinator
     seen: set[str] = set()
 

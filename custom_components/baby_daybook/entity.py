@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import baby_is_still_selected
 from .const import ATTRIBUTION, DOMAIN, MANUFACTURER, MODEL
 from .coordinator import BabyData, BabyDaybookCoordinator
 from .summary import BabySummary
@@ -50,7 +51,13 @@ class BabyDaybookEntity(CoordinatorEntity[BabyDaybookCoordinator]):
 
     @property
     def available(self) -> bool:
-        return super().available and self.summary is not None
+        if not super().available or self.summary is None:
+            return False
+        # The entry is the authority on the selection: a save that has landed
+        # but not yet been reloaded must not be served, or Home Assistant sees a
+        # reading for a baby nobody has selected any more.
+        entry = self.platform.config_entry
+        return entry is None or baby_is_still_selected(entry, self._baby_uid)
 
     @property
     def device_info(self) -> DeviceInfo:
