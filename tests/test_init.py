@@ -1228,3 +1228,85 @@ async def test_a_baby_arriving_after_the_entry_moved_is_not_created(hass, monkey
 
     assert "talia0003" in entry.runtime_data.coordinator.data.babies
     assert hass.states.get("sensor.talia_age_months") is None
+
+
+async def test_a_proven_activity_removal_survives_a_later_authentication_failure(
+    hass, monkeypatch
+):
+    """What this poll reconciled must not come back when a later read needs auth."""
+
+    class ReconcileThenAuthApi(MutableApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+        denied = False
+
+        async def async_list_baby_uids(self, session):
+            return [ADAM["uid"], OREN["uid"]]
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.denied and baby_uid == OREN["uid"]:
+                raise BabyDaybookAuthError("the session is no longer valid")
+            return await super().async_get_baby(session, baby_uid)
+
+    MutableApi.rows[:] = [dict(row) for row in ACTIVITIES]
+    ReconcileThenAuthApi.rows = [dict(row) for row in ACTIVITIES]
+    entry = await setup_entry(
+        hass,
+        monkeypatch,
+        api_class=ReconcileThenAuthApi,
+        **{CONF_ALL_BABIES: True, CONF_BABIES: []},
+    )
+    assert [row["uid"] for row in entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities] == [
+        "a1",
+        "a2",
+        "a3",
+    ]
+
+    # The app deletes the bottle, Adam's read proves it gone, and Oren's read
+    # then needs a new session.
+    ReconcileThenAuthApi.rows[:] = [row for row in ReconcileThenAuthApi.rows if row["uid"] != "a2"]
+    ReconcileThenAuthApi.denied = True
+    await _refresh(entry, hass)
+
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.last_update_success is False
+    # Adam's reconciliation stands, and the deleted row did not come back.
+    assert [row["uid"] for row in coordinator.data.babies[ADAM["uid"]].activities] == ["a1", "a3"]
+
+
+async def test_a_save_during_forwarding_schedules_one_reload(hass, monkeypatch):
+    """The listener and the post-setup check must not reload the same save twice."""
+
+    class TwoBabyApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+    scheduled: list[str] = []
+    monkeypatch.setattr(
+        hass.config_entries, "async_schedule_reload", lambda entry_id: scheduled.append(entry_id)
+    )
+    await hass.config.async_set_time_zone("Asia/Jerusalem")
+    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", TwoBabyApi)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="noam@example.com",
+        data={
+            CONF_REFRESH_TOKEN: "r",
+            CONF_USER_ID: "u",
+            CONF_BABIES: [ADAM["uid"], OREN["uid"]],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    forward = hass.config_entries.async_forward_entry_setups
+
+    async def _narrow_then_forward(target_entry, platforms):
+        hass.config_entries.async_update_entry(
+            target_entry, data={**target_entry.data, CONF_BABIES: [ADAM["uid"]]}
+        )
+        return await forward(target_entry, platforms)
+
+    monkeypatch.setattr(hass.config_entries, "async_forward_entry_setups", _narrow_then_forward)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert scheduled == [entry.entry_id]

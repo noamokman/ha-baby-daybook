@@ -195,14 +195,16 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 # Reauthentication has to start, but not before what this poll has
                 # already confirmed is committed: a failed update is what keeps
                 # those children in the payload — and in a diagnostics download —
-                # for as long as the flow takes.
-                self.data = BabyDaybookData(
-                    babies={
-                        known: baby
-                        for known, baby in previous.items()
-                        if known not in gone
-                    }
-                )
+                # for as long as the flow takes. What the poll already reconciled
+                # wins over the previous payload, or the rows it has just proven
+                # deleted would come back.
+                recovered = {
+                    known: baby
+                    for known, baby in previous.items()
+                    if known not in gone
+                }
+                recovered.update(data.babies)
+                self.data = BabyDaybookData(babies=recovered)
                 raise
             if outcome.dropped:
                 gone.add(uid)

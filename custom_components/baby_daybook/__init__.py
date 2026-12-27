@@ -44,6 +44,10 @@ class BabyDaybookRuntimeData:
     session: BabyDaybookSession
     coordinator: BabyDaybookCoordinator
     setup_snapshot: SetupSnapshot
+    # The scope a reload has already been scheduled for. The same save can be
+    # noticed twice (by the listener registered before the platforms go up, and
+    # again by the check after setup returns), and one save means one reload.
+    scheduled_for: SetupSnapshot | None = None
 
 
 # A save can keep landing while setup restarts; give up rather than spin.
@@ -162,10 +166,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
     # forwarding has to start its reload immediately, not after they return.
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    if _setup_snapshot(entry) != setup_snapshot:
-        # Anything saved between the last check and the listener landing is still
-        # only sitting in the entry: set up again, from what it now says.
-        hass.config_entries.async_schedule_reload(entry.entry_id)
+    # Anything saved between the last check and the listener landing is still
+    # only sitting in the entry: set up again, from what it now says. The
+    # listener may already have scheduled this same save, so this is deduplicated.
+    _schedule_scope_reload(hass, entry)
     return True
 
 
@@ -182,14 +186,25 @@ async def _async_update_listener(hass: HomeAssistant, entry: BabyDaybookConfigEn
     Reloading then would tear down a perfectly good session — and re-run the
     whole backfill — several times an hour for nothing.
     """
-    if _setup_snapshot(entry) == entry.runtime_data.setup_snapshot:
+    _schedule_scope_reload(hass, entry)
+
+
+def _schedule_scope_reload(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> None:
+    """Publish a changed scope to the entities and schedule its one reload.
+
+    The reload takes the excluded entities away, but until it lands whatever
+    reads them is otherwise still served a reading for a baby the entry no longer
+    selects — and the availability predicate on its own never writes a state.
+    """
+    snapshot = _setup_snapshot(entry)
+    runtime = entry.runtime_data
+    if snapshot == runtime.setup_snapshot or runtime.scheduled_for == snapshot:
+        # Unchanged, or a save the update listener has already scheduled for.
         return
-    # Publish the change before tearing the entry down. The reload takes the
-    # excluded entities away, but until it lands whatever reads them is otherwise
-    # still served a reading for a baby the entry no longer selects, and the
-    # availability predicate on its own never writes a state.
-    registry = er.async_get(hass)
+    runtime.scheduled_for = snapshot
+
     entity_components = hass.data.get(DATA_INSTANCES, {})
+    registry = er.async_get(hass)
     for registered in er.async_entries_for_config_entry(registry, entry.entry_id):
         if not registered.entity_id:
             continue
@@ -204,6 +219,7 @@ async def _async_update_listener(hass: HomeAssistant, entry: BabyDaybookConfigEn
             # A write, not a forced update: these entities do not poll, so the
             # update path would look for a source that is not there.
             entity.async_write_ha_state()
+
     # Scheduled rather than awaited: this also fires while the entry is still
     # setting up, where the reload has to wait for that setup to finish.
     hass.config_entries.async_schedule_reload(entry.entry_id)
