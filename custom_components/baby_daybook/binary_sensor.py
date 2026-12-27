@@ -38,6 +38,11 @@ async def async_setup_entry(
         poll (a profile that could not be read at setup, or a new sibling) would
         otherwise stay invisible until the entry is reloaded.
         """
+        if not scope_matches_entry(entry):
+            # The entry moved while this payload was being published, and the
+            # reload is on its way: creating entities now would serve the scope
+            # the entry has just left.
+            return
         new_uids = [uid for uid in coordinator.data.babies if uid not in seen]
         if not new_uids:
             return

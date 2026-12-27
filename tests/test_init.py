@@ -537,6 +537,14 @@ async def test_options_saved_during_setup_are_not_lost(hass, monkeypatch):
     assert entry.runtime_data.coordinator.update_interval.total_seconds() == 120
 
 
+TALIA = {
+    "uid": "talia0003",
+    "name": "Talia",
+    "birthdayMillis": int(datetime(2025, 12, 1, tzinfo=TZ).timestamp() * 1000),
+    "isPremature": False,
+    "sleepPredictionNapCount": 3,
+}
+
 OREN = {
     "uid": "oren0002",
     "name": "Oren",
@@ -1078,17 +1086,12 @@ async def test_an_entity_does_not_serve_a_scope_the_entry_dropped(hass, monkeypa
     assert hass.states.get("sensor.oren_age_months").state != "unavailable"
 
     # Hold the reload the save schedules: this is about what is served in the
-    # window before it lands.
-    async def _no_reload(*args, **kwargs):
-        return True
-
-    monkeypatch.setattr(hass.config_entries, "async_reload", _no_reload)
+    # window before it lands, with no poll in between.
     monkeypatch.setattr(hass.config_entries, "async_schedule_reload", lambda *a, **k: None)
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, CONF_BABIES: [ADAM["uid"]]}
     )
-
-    await _refresh(entry, hass)
+    await hass.async_block_till_done()
 
     assert hass.states.get("sensor.oren_age_months").state == "unavailable"
     assert hass.states.get("sensor.adam_age_months").state != "unavailable"
@@ -1123,3 +1126,105 @@ async def test_a_removal_is_committed_even_when_a_read_needs_authentication(hass
     # and is gone from the payload a diagnostics download would report.
     assert coordinator.last_update_success is False
     assert coordinator.data.babies == {}
+
+
+async def test_a_dropped_child_is_not_kept_when_a_read_needs_authentication(hass, monkeypatch):
+    """Both kinds of confirmed drop survive an authentication failure."""
+
+    class DroppedThenDeniedApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+        settled = False
+
+        async def async_list_baby_uids(self, session):
+            # Oren is read first, so his drop is confirmed before Adam's read
+            # fails on the session.
+            return [OREN["uid"], ADAM["uid"]] if self.settled else [ADAM["uid"]]
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.settled:
+                if baby_uid == OREN["uid"]:
+                    raise BabyDaybookPermissionError("the app will not show this baby")
+                raise BabyDaybookAuthError("the session is no longer valid")
+            return await super().async_get_baby(session, baby_uid)
+
+    entry = await setup_entry(
+        hass,
+        monkeypatch,
+        api_class=DroppedThenDeniedApi,
+        **{CONF_ALL_BABIES: True, CONF_BABIES: []},
+    )
+    assert set(entry.runtime_data.coordinator.data.babies) == {ADAM["uid"]}
+    entry.runtime_data.coordinator.data.babies[OREN["uid"]] = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
+
+    DroppedThenDeniedApi.settled = True
+    await _refresh(entry, hass)
+
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.last_update_success is False
+    # Oren was dropped for a decision retrying cannot change, and Adam's read
+    # needs a new session: neither may stay in the payload.
+    assert set(coordinator.data.babies) == {ADAM["uid"]}
+
+
+async def test_diagnostics_do_not_describe_a_child_the_entry_no_longer_selects(
+    hass, monkeypatch
+):
+    """The export applies the entry's current selection, not the old payload."""
+    from custom_components.baby_daybook.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    class TwoBabyApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+    entry = await setup_entry(
+        hass,
+        monkeypatch,
+        api_class=TwoBabyApi,
+        **{CONF_BABIES: [ADAM["uid"], OREN["uid"]]},
+    )
+    assert len((await async_get_config_entry_diagnostics(hass, entry))["babies"]) == 2
+
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", lambda *a, **k: None)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_BABIES: [ADAM["uid"]]}
+    )
+    await hass.async_block_till_done()
+
+    # The payload still holds both, and the download holds one: the entry decides.
+    assert len(entry.runtime_data.coordinator.data.babies) == 2
+    response = await async_get_config_entry_diagnostics(hass, entry)
+    assert len(response["babies"]) == 1
+
+
+async def test_a_baby_arriving_after_the_entry_moved_is_not_created(hass, monkeypatch):
+    """A later poll must not add entities for a scope the entry has left."""
+
+    class GrowingApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM)]
+        grown = False
+
+        async def async_list_baby_uids(self, session):
+            uids = [ADAM["uid"], TALIA["uid"]] if self.grown else [ADAM["uid"]]
+            return uids
+
+    GrowingApi.babies = [dict(ADAM), dict(TALIA)]
+    entry = await setup_entry(
+        hass, monkeypatch, api_class=GrowingApi, **{CONF_ALL_BABIES: True, CONF_BABIES: []}
+    )
+    assert hass.states.get("sensor.talia_age_months") is None
+
+    # The guard that would have kept the platforms from creating anything has
+    # long passed, so only the callback's own recheck can catch this.
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", lambda *a, **k: None)
+    hass.config_entries.async_update_entry(
+        entry,
+        data={**entry.data, CONF_ALL_BABIES: False, CONF_BABIES: [ADAM["uid"]]},
+    )
+    await hass.async_block_till_done()
+
+    GrowingApi.grown = True
+    await _refresh(entry, hass)
+
+    assert "talia0003" in entry.runtime_data.coordinator.data.babies
+    assert hass.states.get("sensor.talia_age_months") is None

@@ -7,7 +7,7 @@ from typing import Any
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
-from . import BabyDaybookConfigEntry
+from . import BabyDaybookConfigEntry, baby_is_still_selected
 from .api import account_email_redacted
 from .const import CONF_BABIES, CONF_EMAIL
 
@@ -44,7 +44,12 @@ async def async_get_config_entry_diagnostics(
     data = coordinator.data
 
     babies: list[dict[str, Any]] = []
+    # The entry is the authority on the selection, and this file leaves Home
+    # Assistant: a save that has landed but not been reloaded yet must not let a
+    # child the entry no longer selects be exported alongside the new choice.
     for uid, baby in (data.babies if data else {}).items():
+        if not baby_is_still_selected(entry, uid):
+            continue
         summary = baby.summary
         prediction_input = None
         if summary is not None:

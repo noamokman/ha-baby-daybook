@@ -12,7 +12,9 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.entity_component import DATA_INSTANCES
 
 from .api import BabyDaybookApi, BabyDaybookAuthError, BabyDaybookError, BabyDaybookSession
 from .const import (
@@ -53,6 +55,10 @@ type BabyDaybookConfigEntry = ConfigEntry[BabyDaybookRuntimeData]
 # Anything else changing in the entry — notably the rotating refresh token — is
 # not a reason to tear the integration down.
 type SetupSnapshot = tuple[dict[str, Any], list[str], bool]
+
+# PLATFORMS holds the enum members; an entity id starts with the domain they
+# stand for (``"sensor"``), which is also how the entity components are keyed.
+PLATFORM_DOMAINS = tuple(str(platform) for platform in PLATFORMS)
 
 
 def _setup_snapshot(entry: ConfigEntry) -> SetupSnapshot:
@@ -178,6 +184,26 @@ async def _async_update_listener(hass: HomeAssistant, entry: BabyDaybookConfigEn
     """
     if _setup_snapshot(entry) == entry.runtime_data.setup_snapshot:
         return
+    # Publish the change before tearing the entry down. The reload takes the
+    # excluded entities away, but until it lands whatever reads them is otherwise
+    # still served a reading for a baby the entry no longer selects, and the
+    # availability predicate on its own never writes a state.
+    registry = er.async_get(hass)
+    entity_components = hass.data.get(DATA_INSTANCES, {})
+    for registered in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if not registered.entity_id:
+            continue
+        # The registry's ``platform`` is the integration that provides the entry,
+        # so the entity's own domain is what says which component holds it.
+        domain = registered.entity_id.partition(".")[0]
+        if domain not in PLATFORM_DOMAINS:
+            continue
+        component = entity_components.get(domain)
+        entity = component.get_entity(registered.entity_id) if component else None
+        if entity is not None:
+            # A write, not a forced update: these entities do not poll, so the
+            # update path would look for a source that is not there.
+            entity.async_write_ha_state()
     # Scheduled rather than awaited: this also fires while the entry is still
     # setting up, where the reload has to wait for that setup to finish.
     hass.config_entries.async_schedule_reload(entry.entry_id)

@@ -228,6 +228,11 @@ async def async_setup_entry(
         registered per baby, so without this the baby would stay invisible until
         someone reloaded the entry.
         """
+        if not scope_matches_entry(entry):
+            # The entry moved while this payload was being published, and the
+            # reload is on its way: creating entities now would serve the scope
+            # the entry has just left.
+            return
         new_uids = [uid for uid in coordinator.data.babies if uid not in seen]
         if not new_uids:
             return

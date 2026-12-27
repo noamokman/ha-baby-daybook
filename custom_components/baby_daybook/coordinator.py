@@ -185,22 +185,27 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
 
         data = BabyDaybookData()
         failures: list[BabyDaybookError] = []
+        # Every child this poll has confirmed should not be served any more: the
+        # ones the account stopped listing, and the ones it read as dropped.
+        gone: set[str] = set(removed)
         for uid in selected:
             try:
                 outcome = await self._async_load_baby(uid, previous.get(uid), now, tz)
             except BabyDaybookAuthError:
-                # Reauthentication has to start, but not before the removals this
-                # poll has already confirmed are committed: a failed update is what
-                # keeps a child the account stopped listing in the payload — and in
-                # a diagnostics download — for as long as the flow takes.
+                # Reauthentication has to start, but not before what this poll has
+                # already confirmed is committed: a failed update is what keeps
+                # those children in the payload — and in a diagnostics download —
+                # for as long as the flow takes.
                 self.data = BabyDaybookData(
                     babies={
                         known: baby
                         for known, baby in previous.items()
-                        if known not in removed
+                        if known not in gone
                     }
                 )
                 raise
+            if outcome.dropped:
+                gone.add(uid)
             dropped = dropped or outcome.dropped
             if outcome.failure is not None:
                 failures.append(outcome.failure)
