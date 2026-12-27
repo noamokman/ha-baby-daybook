@@ -951,3 +951,41 @@ async def test_a_selection_narrowed_mid_setup_is_never_published(hass, monkeypat
     assert set(entry.runtime_data.coordinator.data.babies) == {ADAM["uid"]}
     # Nothing for the baby that was unselected: no entity was ever created.
     assert hass.states.get("sensor.oren_age_months") is None
+
+
+async def test_a_child_the_account_dropped_is_not_kept_by_a_failed_read(hass, monkeypatch):
+    """The removal is committed even when the child replacing it cannot be read."""
+
+    class SwappedApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+        left = False
+        broken = True
+
+        async def async_list_baby_uids(self, session):
+            # Adam left the account and Oren arrived — a child with no cache.
+            return [OREN["uid"]] if self.left else [ADAM["uid"]]
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.left and self.broken and baby_uid == OREN["uid"]:
+                raise BabyDaybookConnectionError("Firestore is unhappy")
+            return await super().async_get_baby(session, baby_uid)
+
+    entry = await setup_entry(
+        hass, monkeypatch, api_class=SwappedApi, **{CONF_ALL_BABIES: True, CONF_BABIES: []}
+    )
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+
+    SwappedApi.left = True
+    await _refresh(entry, hass)
+
+    coordinator = entry.runtime_data.coordinator
+    # Adam is gone from the account, so a failed read for Oren must not hold his
+    # data — or him — in place.
+    assert coordinator.last_update_success is True
+    assert coordinator.data.babies == {}
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "unavailable"
+
+    # The new child appears as soon as it can be read.
+    SwappedApi.broken = False
+    await _refresh(entry, hass)
+    assert hass.states.get("sensor.oren_age_months").state != "unavailable"

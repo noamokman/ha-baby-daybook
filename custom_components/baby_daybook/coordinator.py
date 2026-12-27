@@ -156,13 +156,19 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         # profiles are read: a profile that cannot be fetched is a per-baby
         # problem and must not take the whole poll down with it.
         members = await self.api.async_list_baby_uids(self.session)
-        # Discovery is the account's answer about membership, so an answer that
-        # leaves nothing to serve is a removal to commit rather than a failed
-        # poll: a failed update is what leaves Home Assistant (and a diagnostics
-        # download) holding the child discovery just stopped listing.
-        dropped = not members
-        if dropped:
+        previous = self.data.babies if self.data else {}
+
+        # Discovery is the account's answer about who is there, so the poll has to
+        # commit the children it stopped listing — even when the children that
+        # replaced them cannot be read. Raising instead leaves the previous payload
+        # (and the disappeared child with it) in place for as long as those
+        # failures last, in the entities and in a diagnostics download alike.
+        removed = [uid for uid in previous if uid not in members]
+        if removed:
+            _LOGGER.debug("Baby Daybook: %s left the account", ", ".join(removed))
+        if not members:
             _LOGGER.debug("Baby Daybook: the account lists no babies")
+        dropped = bool(removed) or not members
 
         if self.select_all_babies:
             selected = list(members)
@@ -177,7 +183,6 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 )
                 dropped = True
 
-        previous = self.data.babies if self.data else {}
         data = BabyDaybookData()
         failures: list[BabyDaybookError] = []
         for uid in selected:
