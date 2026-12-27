@@ -7,6 +7,8 @@ from typing import ClassVar
 from zoneinfo import ZoneInfo
 
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event, callback
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -932,6 +934,19 @@ async def test_a_selection_narrowed_mid_setup_is_never_published(hass, monkeypat
                 )
             return await super().async_list_baby_uids(session)
 
+    # Watch publication, not just the end state: a regression that handed the
+    # broad coordinator to the platforms and then reloaded with the narrower one
+    # would leave the same final state behind.
+    published: list[str] = []
+
+    @callback
+    def _record(event: Event) -> None:
+        entity_id = str(event.data.get("entity_id", ""))
+        if entity_id.startswith(("sensor.oren", "binary_sensor.oren")):
+            published.append(entity_id)
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, _record)
+
     await hass.config.async_set_time_zone("Asia/Jerusalem")
     monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", NarrowingApi)
     entry = MockConfigEntry(
@@ -949,7 +964,9 @@ async def test_a_selection_narrowed_mid_setup_is_never_published(hass, monkeypat
     await hass.async_block_till_done()
 
     assert set(entry.runtime_data.coordinator.data.babies) == {ADAM["uid"]}
-    # Nothing for the baby that was unselected: no entity was ever created.
+    # The unselected baby was never published at all, not merely removed after
+    # the fact, and has no entity.
+    assert published == []
     assert hass.states.get("sensor.oren_age_months") is None
 
 
