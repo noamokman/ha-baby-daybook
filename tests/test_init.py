@@ -1333,6 +1333,8 @@ async def test_a_reconciliation_survives_an_authentication_failure_in_the_same_b
     assert [
         row["uid"] for row in entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities
     ] == ["a1", "a2", "a3"]
+    # The bottle is the only feed there is, so the setup summary reports it.
+    assert entry.runtime_data.coordinator.data.babies[ADAM["uid"]].summary.last_feeding_type == "bottle"
 
     # The app deletes the bottle, Adam's activities prove it gone, and the
     # metadata read that follows needs a new session.
@@ -1348,7 +1350,12 @@ async def test_a_reconciliation_survives_an_authentication_failure_in_the_same_b
     # summary it makes and the freshness of the metadata cache it kept.
     committed = coordinator.data.babies[ADAM["uid"]]
     assert [row["uid"] for row in committed.activities] == ["a1", "a3"]
-    assert committed.summary is not None
+    # Summarized from the reconciled rows rather than the held summary, which
+    # still counted the deleted bottle: a `summary is not None` assertion would
+    # pass either way, so this is what the commit has to answer for.
+    assert committed.summary.feeds_today == 0
+    assert committed.summary.bottle_volume_today_ml == 0.0
+    assert committed.summary.last_feeding_type is None
     assert committed.stale_since is not None
 
 
@@ -1515,7 +1522,10 @@ async def test_a_held_payload_survives_an_authentication_failure(hass, monkeypat
 
     assert coordinator.last_update_success is False
     kept = coordinator.data.babies[ADAM["uid"]]
-    assert kept.summary is not None
+    # The held payload itself, not a copy of it: the same summary, and the mark
+    # that says when it went stale rather than when this poll failed.
+    assert kept.summary == held.summary
+    assert kept.stale_since == held.stale_since
     assert kept.stale_since is not None
     assert [row["uid"] for row in kept.activities] == [
         row["uid"] for row in held.activities

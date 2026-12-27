@@ -119,8 +119,10 @@ not just the running timer:
 * A timer that is still running when it is first fetched gets its `endMillis` later, so its row
   has to be read again to turn "asleep" into a recorded nap.
 * A row the app *corrected* or soft-deleted inside the window comes back changed — or does not
-  come back at all, which is how a deletion in the app disappears here within one poll instead of
-  lingering in the summaries until the next reload.
+  come back at all, which is how a deletion in the app disappears here instead of lingering in the
+  summaries until the next reload. The page is capped at 300 rows, so a full page only proves the
+  range down to its oldest row: a deletion below that boundary waits for a page small enough to
+  cover it, which needs 300 activities inside two days.
 * Anything older than 48 hours is only ever read by the setup backfill.
 
 So the cost is roughly `polls per day × (1 + activities started in the last 48 hours)`:
