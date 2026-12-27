@@ -79,3 +79,55 @@ async def test_an_absent_document_is_not_an_error(monkeypatch):
     api = _api(monkeypatch, BabyDaybookApiError("gone", status=404))
 
     assert await api.async_get_document(_Session(), "babyData/babyUid_adam0001") is None
+
+
+def _answering_api(monkeypatch, responses):
+    """An api whose HTTP layer answers with the given payloads, in order."""
+    api = BabyDaybookApi(None)
+
+    async def _json(*args, **kwargs):
+        return responses.pop(0)
+
+    async def _headers(session):
+        return {}
+
+    monkeypatch.setattr(api, "_request_json", _json)
+    monkeypatch.setattr(api, "_auth_headers", _headers)
+    return api
+
+
+def _document(uid):
+    return {
+        "name": f"projects/p/databases/(default)/documents/userData/user-123"
+        f"/createdBabies/babyUid_{uid}",
+        "fields": {},
+    }
+
+
+async def test_a_page_that_cannot_be_read_is_not_a_complete_listing(monkeypatch):
+    """A partial listing must not read as a complete one, or omission is removal."""
+    api = _answering_api(
+        monkeypatch,
+        [{"documents": [_document("adam0001")], "nextPageToken": "more"}, "not a page"],
+    )
+
+    with pytest.raises(BabyDaybookApiError):
+        await api.async_list_collection(_Session(), "userData/user-123/createdBabies")
+
+
+async def test_a_page_with_no_token_is_a_complete_listing(monkeypatch):
+    """The guard is for unreadable pages, not for a listing that simply ends."""
+    api = _answering_api(monkeypatch, [{"documents": [_document("adam0001")]}])
+
+    listed = await api.async_list_collection(_Session(), "userData/user-123/createdBabies")
+
+    assert len(listed) == 1
+    assert listed[0]["id"] == "babyUid_adam0001"
+
+
+async def test_a_query_that_cannot_be_read_is_not_an_empty_result(monkeypatch):
+    """An empty result set means nothing is left, so it must be a real one."""
+    api = _answering_api(monkeypatch, ["not a result set"])
+
+    with pytest.raises(BabyDaybookApiError):
+        await api.async_run_query(_Session(), "babyData/babyUid_adam0001", {})

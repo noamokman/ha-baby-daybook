@@ -338,7 +338,10 @@ class BabyDaybookApi:
                 session, "GET", self._collection_url(path), params=params
             )
             if not isinstance(payload, dict):
-                break
+                # A page that cannot be read is not an empty page. Returning what
+                # was accumulated would look like a complete listing, and the
+                # caller reads an omission from a complete listing as a removal.
+                raise BabyDaybookApiError(f"{path}: the listing response was not a page")
             for document in payload.get("documents", []) or []:
                 decoded = decode_document(document)
                 if decoded is not None:
@@ -359,7 +362,10 @@ class BabyDaybookApi:
             json_body=dict(structured_query),
         )
         if not isinstance(payload, list):
-            return []
+            # An unreadable query is not an empty answer either: the caller reads
+            # an empty result as "nothing in this range is left", which is how a
+            # malformed response would delete a baby's held activities.
+            raise BabyDaybookApiError(f"{parent_path}: the query response was not a result set")
         documents: list[dict[str, Any]] = []
         for row in payload:
             if not isinstance(row, dict) or "document" not in row:
