@@ -107,19 +107,34 @@ Firestore's free tier allows **50,000 document reads per day**, and every read i
 the integration is deliberately frugal:
 
 * **Setup**: one query backfilling `activities` for the last **7 days**, plus the baby profile.
-* **Every poll (default 60 s)**: one `runQuery` for `activities` with
-  `where startMillis > <cursor>` ordered by `startMillis` descending, limited to 300 rows —
-  normally **0-2 documents**, plus 1 read for the baby profile.
+* **Every poll (default 60 s)**: 1 read for the baby profile, plus one `runQuery` for `activities`
+  that starts **48 hours** back — never at the cursor — limited to 300 rows.
 * **Every 10 minutes**: growth / teething / daily notes are re-read (they change rarely).
 * Growing collections are held in memory; detectors and sensors are computed locally.
 
-The cursor is the newest *start* seen, minus one millisecond. That is deliberate: a timer that
-is running when it is first fetched gets its `endMillis` on a later poll, and re-reading that one
-row is how "asleep" turns into a recorded nap.
+That 48-hour window is the reconciliation range, and it is what the cost really follows: every
+row that *started* inside it is read again on every poll. It is deliberately not the cursor, and
+not just the running timer:
 
-At the default interval this costs roughly **2-4 k reads/day** per baby. Lower the poll interval
-(below 90 s) only if you know what you are doing; you can raise it or leave the default in
-*Configure* → options. The options flow also exposes a **nap-count override** for the prediction,
+* A timer that is still running when it is first fetched gets its `endMillis` later, so its row
+  has to be read again to turn "asleep" into a recorded nap.
+* A row the app *corrected* or soft-deleted inside the window comes back changed — or does not
+  come back at all, which is how a deletion in the app disappears here within one poll instead of
+  lingering in the summaries until the next reload.
+* Anything older than 48 hours is only ever read by the setup backfill.
+
+So the cost is roughly `polls per day × (1 + activities started in the last 48 hours)`:
+
+| Activities in 48 h | 60 s poll (1,440 polls/day) | 300 s poll (288 polls/day) |
+|---|---|---|
+| 5 | ~8.6 k reads/day | ~1.7 k |
+| 10 | ~15.8 k | ~3.2 k |
+| 20 | ~30.2 k | ~6.0 k |
+| 30 | ~44.6 k | ~8.9 k |
+
+A busy newborn with 30 rows in two days would eat the whole 50,000-read free tier at the default
+interval. Raising the poll interval in *Configure* → options divides that, and **300 s** leaves
+room for a busy baby; the options flow also exposes a **nap-count override** for the prediction,
 in case the app's `sleepPredictionNapCount` disagrees with what your baby actually does.
 
 ## Troubleshooting

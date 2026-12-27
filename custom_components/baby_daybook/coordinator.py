@@ -240,6 +240,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         poll retries.
         """
         baby = _carry_forward(held, uid)
+        reconciled = False
         try:
             profile = await self.api.async_get_baby(self.session, uid)
             if profile is None:
@@ -247,13 +248,18 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 return _BabyOutcome(dropped=True)
             baby.profile = profile
             await self._async_refresh_activities(baby, now)
+            reconciled = True
         except BabyDaybookAuthError as err:
-            # The session is finished, but what this poll already reconciled is
-            # not: it goes back with the failure so the poll can commit it rather
-            # than let the exception take it away. An empty profile means the read
-            # failed before this baby had anything of its own, and then there is
-            # nothing to hand back.
-            return _BabyOutcome(baby=baby if baby.profile else None, failure=err)
+            if not reconciled:
+                # Nothing of this baby's own was read, so the previous payload —
+                # summary and freshness included — is the better answer, and the
+                # recovery already starts from it.
+                return _BabyOutcome(failure=err)
+            # The activities are reconciled and true, so they go back with the
+            # failure: the poll commits them rather than letting the exception
+            # take away what it just proved deleted.
+            baby.stale_since = held.stale_since if held is not None else None
+            return _BabyOutcome(baby=self._summarize(baby, now, tz), failure=err)
         except BabyDaybookPermissionError as err:
             _LOGGER.warning("Baby Daybook: no permission to read %s, dropping it: %s", uid, err)
             return _BabyOutcome(dropped=True)
@@ -271,10 +277,11 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         try:
             await self._async_refresh_metadata(baby, now)
         except BabyDaybookAuthError as err:
-            # The activities are reconciled and true; the metadata is a cache with
-            # its own interval, so the baby goes back with the failure and the
-            # removals this poll proved are not lost with it.
-            return _BabyOutcome(baby=baby, failure=err)
+            # The activities are reconciled and true and the metadata is the held
+            # cache, which is what this cache's own failure path publishes too:
+            # summarized, marked on the same clock, handed back with the failure.
+            baby.stale_since = (held.stale_since if held is not None else None) or now
+            return _BabyOutcome(baby=self._summarize(baby, now, tz), failure=err)
         except BabyDaybookPermissionError as err:
             _LOGGER.warning("Baby Daybook: no permission to read %s, dropping it: %s", uid, err)
             return _BabyOutcome(dropped=True)
@@ -294,6 +301,15 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         else:
             baby.stale_since = None
 
+        return _BabyOutcome(baby=self._summarize(baby, now, tz))
+
+    def _summarize(self, baby: BabyData, now: datetime, tz: ZoneInfo) -> BabyData:
+        """Build a baby's summary from what this poll has, for publishing it.
+
+        The paths that publish a baby without finishing the read — a metadata read
+        that ends the poll on an authentication failure — have to build it too, or
+        committing them would replace a held summary with nothing.
+        """
         baby.summary = summary_module.build_summary(
             baby.profile,
             activities=baby.activities,
@@ -304,7 +320,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             tz=tz,
             nap_count_override=self.nap_count_override,
         )
-        return _BabyOutcome(baby=baby)
+        return baby
 
     async def _async_refresh_activities(self, baby: BabyData, now: datetime) -> None:
         """Re-read a rolling window of activities and merge it into the held rows.

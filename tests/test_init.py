@@ -1344,10 +1344,12 @@ async def test_a_reconciliation_survives_an_authentication_failure_in_the_same_b
 
     coordinator = entry.runtime_data.coordinator
     assert coordinator.last_update_success is False
-    # The reconciliation happened before the failure, so it stands.
-    assert [
-        row["uid"] for row in coordinator.data.babies[ADAM["uid"]].activities
-    ] == ["a1", "a3"]
+    # The reconciliation happened before the failure, so it stands — with the
+    # summary it makes and the freshness of the metadata cache it kept.
+    committed = coordinator.data.babies[ADAM["uid"]]
+    assert [row["uid"] for row in committed.activities] == ["a1", "a3"]
+    assert committed.summary is not None
+    assert committed.stale_since is not None
 
 
 async def test_a_denied_baby_comes_back_when_the_app_allows_him_again(hass, monkeypatch):
@@ -1478,3 +1480,43 @@ async def test_restoring_the_scope_before_the_reload_publishes_it_again(hass, mo
 
     assert hass.states.get("sensor.oren_age_months").state != "unavailable"
     assert hass.states.get("sensor.adam_age_months").state != "unavailable"
+
+
+async def test_a_held_payload_survives_an_authentication_failure(hass, monkeypatch):
+    """A baby whose read fails before anything is reconciled keeps what was held."""
+
+    class BrokenThenDeniedApi(FakeApi):
+        broken = False
+        denied = False
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.denied:
+                raise BabyDaybookAuthError("the session is no longer valid")
+            if self.broken:
+                raise BabyDaybookConnectionError("Firestore is unhappy")
+            return await super().async_get_baby(session, baby_uid)
+
+    entry = await setup_entry(hass, monkeypatch, api_class=BrokenThenDeniedApi)
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.data.babies[ADAM["uid"]].stale_since is None
+
+    # A poll that cannot read the profile: the payload it already had is published
+    # again, marked stale.
+    BrokenThenDeniedApi.broken = True
+    await _refresh(entry, hass)
+    held = coordinator.data.babies[ADAM["uid"]]
+    assert held.stale_since is not None
+    assert held.summary is not None
+
+    # The session then fails outright: nothing new was read, so what is held —
+    # summary and freshness included — has to stay as it is.
+    BrokenThenDeniedApi.denied = True
+    await _refresh(entry, hass)
+
+    assert coordinator.last_update_success is False
+    kept = coordinator.data.babies[ADAM["uid"]]
+    assert kept.summary is not None
+    assert kept.stale_since is not None
+    assert [row["uid"] for row in kept.activities] == [
+        row["uid"] for row in held.activities
+    ]
