@@ -14,6 +14,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import BabyDaybookApi, BabyDaybookAuthError, BabyDaybookError, BabyDaybookSession
 from .const import (
+    CONF_ALL_BABIES,
     CONF_BABIES,
     CONF_EMAIL,
     CONF_NAP_COUNT,
@@ -112,9 +113,18 @@ class BabyDaybookConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Pick which babies to expose (only shown when the account has several)."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            selected = list(user_input[CONF_BABIES])
-            return self.async_create_entry(title=self._email, data=self._entry_data(selected))
+            all_babies = bool(user_input.get(CONF_ALL_BABIES))
+            selected = list(user_input.get(CONF_BABIES) or [])
+            if not all_babies and not selected:
+                # An empty list is not "every baby": that would widen what is
+                # published from a form that says it narrows it.
+                errors[CONF_BABIES] = "select_at_least_one"
+            else:
+                return self.async_create_entry(
+                    title=self._email, data=self._entry_data(selected, all_babies)
+                )
 
         options = [
             selector.SelectOptionDict(value=str(baby["uid"]), label=_baby_label(baby))
@@ -124,14 +134,16 @@ class BabyDaybookConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="babies",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_BABIES, default=[option["value"] for option in options]):
+                    vol.Required(CONF_ALL_BABIES, default=False): selector.BooleanSelector(),
+                    vol.Optional(CONF_BABIES, default=[option["value"] for option in options]):
                         selector.SelectSelector(
                             selector.SelectSelectorConfig(
                                 options=options, multiple=True, mode=selector.SelectSelectorMode.LIST
                             )
-                        )
+                        ),
                 }
             ),
+            errors=errors,
         )
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
@@ -182,12 +194,15 @@ class BabyDaybookConfigFlow(ConfigFlow, domain=DOMAIN):
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
         return BabyDaybookOptionsFlow()
 
-    def _entry_data(self, baby_uids: list[str]) -> dict[str, Any]:
+    def _entry_data(
+        self, baby_uids: list[str], all_babies: bool = False
+    ) -> dict[str, Any]:
+        """Everything a fresh entry is built from."""
         return {
-            CONF_EMAIL: self._email,
             CONF_REFRESH_TOKEN: self._session.refresh_token,
             CONF_USER_ID: self._session.user_id,
             CONF_BABIES: baby_uids,
+            CONF_ALL_BABIES: all_babies,
         }
 
 
@@ -197,14 +212,25 @@ class BabyDaybookOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         entry = self.config_entry
 
+        errors: dict[str, str] = {}
         if user_input is not None:
-            data_updates = None
-            selected = user_input.pop(CONF_BABIES, None)
-            if selected is not None and list(selected) != list(entry.data.get(CONF_BABIES, [])):
-                data_updates = {**entry.data, CONF_BABIES: list(selected)}
-            if data_updates is not None:
-                self.hass.config_entries.async_update_entry(entry, data=data_updates)
-            return self.async_create_entry(title="", data=_clean_options(user_input))
+            all_babies = bool(user_input.pop(CONF_ALL_BABIES, False))
+            selected = list(user_input.pop(CONF_BABIES, None) or [])
+            if not all_babies and not selected:
+                errors[CONF_BABIES] = "select_at_least_one"
+            else:
+                if all_babies != bool(entry.data.get(CONF_ALL_BABIES, False)) or list(
+                    selected
+                ) != list(entry.data.get(CONF_BABIES, [])):
+                    self.hass.config_entries.async_update_entry(
+                        entry,
+                        data={
+                            **entry.data,
+                            CONF_BABIES: selected,
+                            CONF_ALL_BABIES: all_babies,
+                        },
+                    )
+                return self.async_create_entry(title="", data=_clean_options(user_input))
 
         babies = await self._async_account_babies(entry)
         baby_options = [
@@ -235,6 +261,9 @@ class BabyDaybookOptionsFlow(OptionsFlow):
             ),
         }
         if baby_options:
+            schema[vol.Required(CONF_ALL_BABIES, default=bool(entry.data.get(CONF_ALL_BABIES)))] = (
+                selector.BooleanSelector()
+            )
             schema[
                 vol.Optional(CONF_BABIES, default=list(entry.data.get(CONF_BABIES, [])))
             ] = selector.SelectSelector(
@@ -245,6 +274,7 @@ class BabyDaybookOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(schema),
+            errors=errors,
             description_placeholders={
                 "min_age": str(PREDICTION_MIN_AGE_MONTHS),
                 "max_age": str(PREDICTION_MAX_AGE_MONTHS),

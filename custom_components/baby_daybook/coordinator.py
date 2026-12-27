@@ -65,6 +65,15 @@ class BabyData:
 
 
 @dataclass(slots=True)
+class _BabyOutcome:
+    """What one poll decided for one baby."""
+
+    baby: BabyData | None = None
+    failure: BabyDaybookError | None = None
+    dropped: bool = False
+
+
+@dataclass(slots=True)
 class BabyDaybookData:
     """Coordinator payload: every selected baby of one account."""
 
@@ -109,6 +118,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         api: BabyDaybookApi,
         session: BabyDaybookSession,
         baby_uids: list[str] | None = None,
+        all_babies: bool = False,
         nap_count_override: int | None = None,
         update_interval: timedelta | None = None,
     ) -> None:
@@ -116,7 +126,10 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         self.session = session
         self.baby_uids = list(baby_uids or [])
         self.nap_count_override = nap_count_override
-        self.select_all_babies = not self.baby_uids
+        # "Every baby" is a choice the user makes, so an empty selection cannot
+        # quietly mean it. The ``not self.baby_uids`` half is only for entries
+        # written before the flag existed — the flows can no longer produce it.
+        self.select_all_babies = bool(all_babies) or not self.baby_uids
         super().__init__(
             hass,
             _LOGGER,
@@ -161,15 +174,21 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         previous = self.data.babies if self.data else {}
         data = BabyDaybookData()
         failures: list[BabyDaybookError] = []
+        dropped = False
         for uid in selected:
-            baby, failure = await self._async_load_baby(uid, previous.get(uid), now, tz)
-            if failure is not None:
-                failures.append(failure)
-            if baby is not None:
-                data.babies[uid] = baby
+            outcome = await self._async_load_baby(uid, previous.get(uid), now, tz)
+            dropped = dropped or outcome.dropped
+            if outcome.failure is not None:
+                failures.append(outcome.failure)
+            if outcome.baby is not None:
+                data.babies[uid] = outcome.baby
 
-        if not data.babies:
+        if not data.babies and not dropped:
             raise UpdateFailed(str(failures[0]) if failures else "No baby could be loaded")
+        # A drop is published even when it leaves nothing to serve: keeping the
+        # previous payload would keep serving the baby the account just stopped
+        # letting us read, in the entities and in a diagnostics download alike.
+        # Only a failure that a retry could fix is worth raising for.
         return data
 
     async def _async_load_baby(
@@ -178,36 +197,37 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         held: BabyData | None,
         now: datetime,
         tz: ZoneInfo,
-    ) -> tuple[BabyData | None, BabyDaybookError | None]:
+    ) -> _BabyOutcome:
         """Read one baby and decide what, if anything, to publish for it.
 
         Failures are contained to this baby so the others keep being served, and
         what is published says which of the two it is: a fresh payload, or the
-        last good one marked stale. ``None`` means there is nothing to serve — the
-        baby is gone from the account, or the account may no longer read it, which
-        is a decision retrying cannot change and so is not papered over with a
-        cache. A baby that can be neither read nor recovered from cache is
-        reported so an account with nothing left to serve is retried.
+        last good one marked stale. No baby means there is nothing to serve: gone
+        from the account, or the account may no longer read it — a decision
+        retrying cannot change, so it is not papered over with a cache and it is
+        reported as a drop for the poll to publish. A baby that can be neither
+        read nor recovered from cache is reported as a failure instead, which the
+        poll retries.
         """
         baby = _carry_forward(held, uid)
         try:
             profile = await self.api.async_get_baby(self.session, uid)
             if profile is None:
                 _LOGGER.debug("Baby Daybook: %s is gone from the account", uid)
-                return None, None
+                return _BabyOutcome(dropped=True)
             baby.profile = profile
             await self._async_refresh_activities(baby, now)
         except BabyDaybookAuthError:
             raise
         except BabyDaybookPermissionError as err:
             _LOGGER.warning("Baby Daybook: no permission to read %s, dropping it: %s", uid, err)
-            return None, None
+            return _BabyOutcome(dropped=True)
         except BabyDaybookError as err:
             if held is None:
                 _LOGGER.debug("Baby Daybook: skipping %s, could not be read: %s", uid, err)
-                return None, err
+                return _BabyOutcome(failure=err)
             _LOGGER.debug("Baby Daybook: keeping the last good payload for %s: %s", uid, err)
-            return replace(held, stale_since=held.stale_since or now), None
+            return _BabyOutcome(baby=replace(held, stale_since=held.stale_since or now))
 
         # Growth, teething and daily notes are a cache with their own refresh
         # interval, so a failure here must not throw away the activities this poll
@@ -219,11 +239,11 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             raise
         except BabyDaybookPermissionError as err:
             _LOGGER.warning("Baby Daybook: no permission to read %s, dropping it: %s", uid, err)
-            return None, None
+            return _BabyOutcome(dropped=True)
         except BabyDaybookError as err:
             if held is None:
                 _LOGGER.debug("Baby Daybook: skipping %s, could not be read: %s", uid, err)
-                return None, err
+                return _BabyOutcome(failure=err)
             _LOGGER.debug(
                 "Baby Daybook: keeping the cached metadata for %s, activities are current: %s",
                 uid, err,
@@ -246,7 +266,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             tz=tz,
             nap_count_override=self.nap_count_override,
         )
-        return baby, None
+        return _BabyOutcome(baby=baby)
 
     async def _async_refresh_activities(self, baby: BabyData, now: datetime) -> None:
         """Re-read a rolling window of activities and merge it into the held rows.

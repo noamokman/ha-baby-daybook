@@ -187,12 +187,8 @@ class BabyDaybookApi:
             code = None
             if isinstance(error, dict):
                 code = error.get("status") or error.get("code")
-            message = f"Baby Daybook request failed ({response.status}): {message}"
-            error_class: type[BabyDaybookApiError] = BabyDaybookApiError
-            if response.status == 403 and _is_denial_code(code):
-                error_class = BabyDaybookPermissionError
-            raise error_class(
-                message,
+            raise BabyDaybookApiError(
+                f"Baby Daybook request failed ({response.status}): {message}",
                 status=response.status,
                 code=str(code) if code else None,
             )
@@ -279,16 +275,48 @@ class BabyDaybookApi:
     def _collection_url(self, path: str) -> str:
         return f"{FIRESTORE_URL}/{_encode_path(path)}"
 
+    async def _firestore_request(
+        self,
+        session: BabyDaybookSession,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json_body: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """One Firestore call, with the rejections every read shape shares.
+
+        A document read, a collection listing and a query all carry the same
+        bearer token, so a 401 means the same thing for each of them: Home
+        Assistant has to reauthenticate. Only the document read used to say so,
+        which let a 401 from a listing or a query look like a per-baby hiccup and
+        quietly fall back to cached data.
+        """
+        try:
+            return await self._request_json(
+                method,
+                url,
+                headers=await self._auth_headers(session),
+                params=params,
+                json_body=json_body,
+            )
+        except BabyDaybookApiError as err:
+            if err.status == 401:
+                raise BabyDaybookAuthError("Firestore rejected the token", code="401") from err
+            if err.status == 403 and _is_denial_code(err.code):
+                # A denial is a decision, not a hiccup: retrying it changes
+                # nothing, so it is reported as its own kind of failure.
+                raise BabyDaybookPermissionError(
+                    str(err), status=403, code=err.code
+                ) from err
+            raise
+
     async def async_get_document(self, session: BabyDaybookSession, path: str) -> dict[str, Any] | None:
         try:
-            payload = await self._request_json(
-                "GET", self._document_url(path), headers=await self._auth_headers(session)
-            )
+            payload = await self._firestore_request(session, "GET", self._document_url(path))
         except BabyDaybookApiError as err:
             if err.status == 404:
                 return None
-            if err.status == 401:
-                raise BabyDaybookAuthError("Firestore rejected the token", code="401") from err
             raise
         return decode_document(payload if isinstance(payload, dict) else None)
 
@@ -306,11 +334,8 @@ class BabyDaybookApi:
             params: dict[str, Any] = {"pageSize": page_size}
             if page_token:
                 params["pageToken"] = page_token
-            payload = await self._request_json(
-                "GET",
-                self._collection_url(path),
-                headers=await self._auth_headers(session),
-                params=params,
+            payload = await self._firestore_request(
+                session, "GET", self._collection_url(path), params=params
             )
             if not isinstance(payload, dict):
                 break
@@ -327,10 +352,10 @@ class BabyDaybookApi:
         self, session: BabyDaybookSession, parent_path: str, structured_query: Mapping[str, Any]
     ) -> list[dict[str, Any]]:
         """Run a ``documents:runQuery`` against a document parent path."""
-        payload = await self._request_json(
+        payload = await self._firestore_request(
+            session,
             "POST",
             f"{self._collection_url(parent_path)}:runQuery",
-            headers=await self._auth_headers(session),
             json_body=dict(structured_query),
         )
         if not isinstance(payload, list):

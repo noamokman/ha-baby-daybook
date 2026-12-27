@@ -20,9 +20,12 @@ when the next nap starts, and, while he is asleep, the time the app expects him 
    same email and password you use in the app.
 
 The config flow signs in once and stores **only the Firebase refresh token**, never your
-password. If the account has several babies you pick which ones to expose; each baby becomes
-one Home Assistant device. If the session is revoked later, Home Assistant asks you to sign
-in again (reauth) rather than silently going stale.
+password. If the account has several babies you pick which ones to expose, or turn on
+"Follow every baby" to include the whole account — and any baby added to it later. An empty
+list on its own is refused rather than read as "everything": exposure is never widened by a
+form that reads like it narrows it. Each baby becomes one Home Assistant device. If the
+session is revoked later, Home Assistant asks you to sign in again (reauth) rather than
+silently going stale.
 
 ## Entities
 

@@ -11,8 +11,9 @@
       },
       "babies": {
         "title": "Choose babies",
-        "description": "This account has more than one baby. Pick the ones to add to Home Assistant.",
+        "description": "This account has more than one baby. Pick the ones to add to Home Assistant, or turn on \"Follow every baby\" to include every baby on the account — including ones added later. An empty list on its own adds nothing.",
         "data": {
+          "all_babies": "Follow every baby",
           "babies": "Babies"
         }
       },
@@ -29,7 +30,8 @@
       "invalid_auth": "Incorrect email or password.",
       "cannot_connect": "Could not reach the Baby Daybook service. Try again.",
       "no_babies": "This account has no babies in Baby Daybook yet.",
-      "unknown": "Unexpected error."
+      "unknown": "Unexpected error.",
+      "select_at_least_one": "Pick at least one baby, or turn on \"Follow every baby\"."
     },
     "abort": {
       "already_configured": "This Baby Daybook account is already set up.",
@@ -41,13 +43,17 @@
     "step": {
       "init": {
         "title": "Baby Daybook options",
-        "description": "Sleep prediction works for ages {min_age}-{max_age} months, matching the app's own schedules. Override the nap count only if the app's setting looks wrong.",
+        "description": "Sleep prediction works for ages {min_age}-{max_age} months, matching the app's own schedules. Override the nap count only if the app's setting looks wrong. \"Follow every baby\" includes babies the account gains later.",
         "data": {
           "poll_interval": "Poll interval (seconds)",
           "nap_count": "Nap count override",
+          "all_babies": "Follow every baby",
           "babies": "Babies to expose"
         }
       }
+    },
+    "error": {
+      "select_at_least_one": "Pick at least one baby, or turn on \"Follow every baby\"."
     }
   },
   "entity": {

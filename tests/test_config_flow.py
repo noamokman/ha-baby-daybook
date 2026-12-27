@@ -10,6 +10,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.baby_daybook.const import (
+    CONF_ALL_BABIES,
     CONF_BABIES,
     CONF_EMAIL,
     CONF_NAP_COUNT,
@@ -290,3 +291,34 @@ async def test_options_flow_stores_interval_and_nap_count(hass, account_babies):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[CONF_POLL_INTERVAL] == 120
     assert entry.options[CONF_NAP_COUNT] == 2
+
+
+async def test_an_empty_baby_choice_is_rejected_rather_than_meaning_every_baby(hass, fetch_babies):
+    """An empty multi-select is not a request to expose the whole account."""
+    fetch_babies([ADAM, OREN])
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: "noam@example.com", CONF_PASSWORD: "secret"}
+    )
+
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_BABIES: []})
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "babies"
+    assert result["errors"] == {CONF_BABIES: "select_at_least_one"}
+
+
+async def test_following_every_baby_is_an_explicit_choice(hass, fetch_babies):
+    fetch_babies([ADAM, OREN])
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: "noam@example.com", CONF_PASSWORD: "secret"}
+    )
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_ALL_BABIES: True, CONF_BABIES: []}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_ALL_BABIES] is True
+    assert result["data"][CONF_BABIES] == []

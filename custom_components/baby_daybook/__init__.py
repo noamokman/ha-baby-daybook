@@ -16,6 +16,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import BabyDaybookApi, BabyDaybookAuthError, BabyDaybookError, BabyDaybookSession
 from .const import (
+    CONF_ALL_BABIES,
     CONF_BABIES,
     CONF_NAP_COUNT,
     CONF_POLL_INTERVAL,
@@ -48,11 +49,15 @@ type BabyDaybookConfigEntry = ConfigEntry[BabyDaybookRuntimeData]
 # What a running entry was built from: the options and the selected babies.
 # Anything else changing in the entry — notably the rotating refresh token — is
 # not a reason to tear the integration down.
-type SetupSnapshot = tuple[dict[str, Any], list[str]]
+type SetupSnapshot = tuple[dict[str, Any], list[str], bool]
 
 
 def _setup_snapshot(entry: ConfigEntry) -> SetupSnapshot:
-    return (dict(entry.options), list(entry.data.get(CONF_BABIES, [])))
+    return (
+        dict(entry.options),
+        list(entry.data.get(CONF_BABIES, [])),
+        bool(entry.data.get(CONF_ALL_BABIES, False)),
+    )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
@@ -83,6 +88,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
         api=api,
         session=session,
         baby_uids=list(entry.data.get(CONF_BABIES, [])),
+        all_babies=bool(entry.data.get(CONF_ALL_BABIES, False)),
         nap_count_override=options.get(CONF_NAP_COUNT),
         update_interval=timedelta(
             seconds=int(options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL))

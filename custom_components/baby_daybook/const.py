@@ -40,6 +40,9 @@ CONF_PASSWORD: Final = "password"
 CONF_REFRESH_TOKEN: Final = "refresh_token"
 CONF_USER_ID: Final = "user_id"
 CONF_BABIES: Final = "babies"
+# "Follow every baby", including ones added to the account later. An explicit
+# choice: an empty baby list must not be able to mean the same thing.
+CONF_ALL_BABIES: Final = "all_babies"
 CONF_POLL_INTERVAL: Final = "poll_interval"
 CONF_NAP_COUNT: Final = "nap_count"
 

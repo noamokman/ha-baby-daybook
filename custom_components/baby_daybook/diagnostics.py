@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 
 from . import BabyDaybookConfigEntry
 from .api import account_email_redacted
-from .const import CONF_BABIES, CONF_EMAIL
+from .const import CONF_ALL_BABIES, CONF_BABIES, CONF_EMAIL
 
 TO_REDACT = {
     "accessToken",
@@ -92,6 +92,8 @@ async def async_get_config_entry_diagnostics(
                 str(entry.data.get(CONF_EMAIL) or entry.title or "")
             ),
             "selected_babies": entry.data.get(CONF_BABIES, []),
+            "follow_every_baby": bool(entry.data.get(CONF_ALL_BABIES, False)),
+            "last_update_success": coordinator.last_update_success,
             "options": entry.options,
             "poll_interval_seconds": int(
                 coordinator.update_interval.total_seconds() if coordinator.update_interval else 0

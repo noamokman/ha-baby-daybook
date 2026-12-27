@@ -16,6 +16,7 @@ from custom_components.baby_daybook.api import (
     BabyDaybookPermissionError,
 )
 from custom_components.baby_daybook.const import (
+    CONF_ALL_BABIES,
     CONF_BABIES,
     CONF_EMAIL,
     CONF_POLL_INTERVAL,
@@ -794,3 +795,64 @@ async def test_the_options_flow_can_fix_a_stale_selection(hass, monkeypatch):
         for option in _selector(result["data_schema"], CONF_BABIES).config["options"]
     }
     assert values == {ADAM["uid"], OREN["uid"]}
+
+
+async def test_a_denial_at_setup_serves_nothing_at_all(hass, monkeypatch):
+    """A child the account refuses to confirm must not be exposed on the way in."""
+
+    class DeniedApi(FakeApi):
+        async def async_get_baby(self, session, baby_uid):
+            raise BabyDaybookPermissionError("no", status=403, code="PERMISSION_DENIED")
+
+    entry = await setup_entry(hass, monkeypatch, api_class=DeniedApi)
+    coordinator = entry.runtime_data.coordinator
+
+    assert coordinator.last_update_success is True
+    assert coordinator.data.babies == {}
+    assert hass.states.get("sensor.adam_bottle_volume_today") is None
+
+
+async def test_a_denial_after_a_good_poll_stops_serving_the_cached_child(hass, monkeypatch):
+    """The removal has to be published: Home Assistant keeps the old payload
+    when an update fails, which would leave the denied child readable."""
+
+    class DeniedOnDemandApi(FakeApi):
+        denied = False
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.denied:
+                raise BabyDaybookPermissionError("no", status=403, code="PERMISSION_DENIED")
+            return await super().async_get_baby(session, baby_uid)
+
+    entry = await setup_entry(hass, monkeypatch, api_class=DeniedOnDemandApi)
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+
+    DeniedOnDemandApi.denied = True
+    await _refresh(entry, hass)
+
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.last_update_success is True
+    assert coordinator.data.babies == {}
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "unavailable"
+
+    # The account reading it again brings the child straight back.
+    DeniedOnDemandApi.denied = False
+    await _refresh(entry, hass)
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+
+
+
+async def test_following_every_baby_wins_over_a_narrow_selection(hass, monkeypatch):
+    """The flag is the user's answer to "which babies", so it is not narrowed."""
+
+    class TwoBabyApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+    entry = await setup_entry(
+        hass,
+        monkeypatch,
+        api_class=TwoBabyApi,
+        **{CONF_ALL_BABIES: True, CONF_BABIES: [ADAM["uid"]]},
+    )
+
+    assert set(entry.runtime_data.coordinator.data.babies) == {ADAM["uid"], OREN["uid"]}
