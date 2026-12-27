@@ -1415,8 +1415,8 @@ async def test_diagnostics_report_the_entrys_own_selection(hass, monkeypatch):
     assert len(response["babies"]) == 1
 
 
-async def test_a_repeated_sight_of_one_save_still_writes_the_states(hass, monkeypatch):
-    """Deduplicating a reload must not skip publishing what the save changed."""
+async def test_a_second_sight_of_one_save_schedules_one_reload(hass, monkeypatch):
+    """The listener and the post-setup check see the same save: one reload for it."""
     from custom_components.baby_daybook import _schedule_scope_reload
 
     class TwoBabyApi(FakeApi):
@@ -1440,11 +1440,41 @@ async def test_a_repeated_sight_of_one_save_still_writes_the_states(hass, monkey
     assert scheduled == [entry.entry_id]
     assert hass.states.get("sensor.oren_age_months").state == "unavailable"
 
-    # Something puts a value back (a restored state, an automation), and the same
-    # save is seen a second time: the reload is deduplicated, the write is not.
-    hass.states.async_set("sensor.oren_age_months", "12")
+    # The check after setup returns sees the same save the listener already saw:
+    # the reload is deduplicated, and the scope it published stays published.
     _schedule_scope_reload(hass, entry)
     await hass.async_block_till_done()
 
-    assert hass.states.get("sensor.oren_age_months").state == "unavailable"
     assert scheduled == [entry.entry_id]
+    assert hass.states.get("sensor.oren_age_months").state == "unavailable"
+
+
+async def test_restoring_the_scope_before_the_reload_publishes_it_again(hass, monkeypatch):
+    """Returning to the setup scope restores availability without a poll or reload."""
+
+    class TwoBabyApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+    entry = await setup_entry(
+        hass,
+        monkeypatch,
+        api_class=TwoBabyApi,
+        **{CONF_BABIES: [ADAM["uid"], OREN["uid"]]},
+    )
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", lambda *a, **k: None)
+
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_BABIES: [ADAM["uid"]]}
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.oren_age_months").state == "unavailable"
+
+    # Back to the scope the coordinator was built from, before any poll or reload
+    # ran: the reload is unnecessary, telling the entities is not.
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_BABIES: [ADAM["uid"], OREN["uid"]]}
+    )
+    await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.oren_age_months").state != "unavailable"
+    assert hass.states.get("sensor.adam_age_months").state != "unavailable"

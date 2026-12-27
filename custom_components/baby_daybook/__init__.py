@@ -44,10 +44,11 @@ class BabyDaybookRuntimeData:
     session: BabyDaybookSession
     coordinator: BabyDaybookCoordinator
     setup_snapshot: SetupSnapshot
-    # The scope a reload has already been scheduled for. The same save can be
-    # noticed twice (by the listener registered before the platforms go up, and
-    # again by the check after setup returns), and one save means one reload.
-    scheduled_for: SetupSnapshot | None = None
+    # The scope the entities were last published for. The same save can be noticed
+    # twice (by the listener registered before the platforms go up, and again by
+    # the check after setup returns), and the second time there is nothing to
+    # publish and no reason to set the entry up again.
+    published_for: SetupSnapshot | None = None
 
 
 # A save can keep landing while setup restarts; give up rather than spin.
@@ -206,9 +207,10 @@ def _schedule_scope_reload(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -
     """
     snapshot = _setup_snapshot(entry)
     runtime = entry.runtime_data
-    if snapshot == runtime.setup_snapshot:
+    if snapshot == runtime.published_for:
         # Nothing about the scope changed (the refresh token rotating, say).
         return
+    runtime.published_for = snapshot
 
     entity_components = hass.data.get(DATA_INSTANCES, {})
     registry = er.async_get(hass)
@@ -227,11 +229,11 @@ def _schedule_scope_reload(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -
             # update path would look for a source that is not there.
             entity.async_write_ha_state()
 
-    if runtime.scheduled_for == snapshot:
-        # A save the listener has already scheduled for: the states above are the
-        # part that still has to happen, the second reload is not.
+    if snapshot == runtime.setup_snapshot:
+        # The scope the running coordinator was built from, back again or never
+        # left: the entities have been told what they need and nothing has to be
+        # set up again.
         return
-    runtime.scheduled_for = snapshot
     # Scheduled rather than awaited: this also fires while the entry is still
     # setting up, where the reload has to wait for that setup to finish.
     hass.config_entries.async_schedule_reload(entry.entry_id)
