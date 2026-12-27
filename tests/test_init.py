@@ -914,3 +914,40 @@ async def test_diagnostics_report_the_effective_selection(hass, monkeypatch):
 
     # The stored list is redacted; the effective answer is what matters here.
     assert response["entry"]["follow_every_baby"] is True
+
+
+async def test_a_selection_narrowed_mid_setup_is_never_published(hass, monkeypatch):
+    """The broader scope the first refresh ran with must not reach the platforms."""
+
+    narrowed: list[bool] = []
+
+    class NarrowingApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+        async def async_list_baby_uids(self, session):
+            if not narrowed:
+                narrowed.append(True)
+                hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, CONF_BABIES: [ADAM["uid"]]}
+                )
+            return await super().async_list_baby_uids(session)
+
+    await hass.config.async_set_time_zone("Asia/Jerusalem")
+    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", NarrowingApi)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="noam@example.com",
+        data={
+            CONF_REFRESH_TOKEN: "r",
+            CONF_USER_ID: "u",
+            CONF_BABIES: [ADAM["uid"], OREN["uid"]],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert set(entry.runtime_data.coordinator.data.babies) == {ADAM["uid"]}
+    # Nothing for the baby that was unselected: no entity was ever created.
+    assert hass.states.get("sensor.oren_age_months") is None

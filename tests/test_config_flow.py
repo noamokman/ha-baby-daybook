@@ -355,3 +355,68 @@ async def test_options_save_when_no_profiles_can_be_offered(hass, account_babies
     assert entry.options[CONF_POLL_INTERVAL] == 120
     # The saved scope is left alone rather than read as "nothing".
     assert entry.data[CONF_BABIES] == ["adam0001"]
+
+
+async def test_a_new_entry_keeps_the_email_reauth_needs(hass, fetch_babies):
+    """Reauthentication prefills the account email from the entry."""
+    fetch_babies([ADAM])
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_EMAIL: "noam@example.com", CONF_PASSWORD: "secret"}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_EMAIL] == "noam@example.com"
+
+
+async def test_reauth_falls_back_to_the_entry_title(hass):
+    """An entry written before the email was stored still prefills its form."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user-123",
+        title="noam@example.com",
+        data={CONF_REFRESH_TOKEN: "r", CONF_USER_ID: "user-123", CONF_BABIES: ["adam0001"]},
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reauth_flow(hass)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["description_placeholders"]["email"] == "noam@example.com"
+
+
+async def test_a_legacy_entry_can_save_options_without_touching_the_scope(
+    hass, account_babies
+):
+    """An empty list with no flag follows every baby, so the form must show it."""
+    account_babies([ADAM, OREN])
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user-123",
+        title="noam@example.com",
+        data={
+            CONF_EMAIL: "noam@example.com",
+            CONF_REFRESH_TOKEN: "r",
+            CONF_USER_ID: "user-123",
+            CONF_BABIES: [],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    switch = next(
+        marker for marker in result["data_schema"].schema if str(marker) == CONF_ALL_BABIES
+    )
+    # voluptuous stores a supplied default as a factory, so call it.
+    assert switch.default() is True
+
+    # Exactly what the form submits back: the switch as shown, nothing picked.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_ALL_BABIES: switch.default(), CONF_BABIES: [], CONF_POLL_INTERVAL: 120},
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_POLL_INTERVAL] == 120
+    # Saving made the legacy state explicit rather than dropping it.
+    assert entry.data[CONF_ALL_BABIES] is True

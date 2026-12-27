@@ -44,6 +44,9 @@ class BabyDaybookRuntimeData:
     setup_snapshot: SetupSnapshot
 
 
+# A save can keep landing while setup restarts; give up rather than spin.
+MAX_SETUP_ATTEMPTS = 3
+
 type BabyDaybookConfigEntry = ConfigEntry[BabyDaybookRuntimeData]
 
 # What a running entry was built from: the options and the selected babies.
@@ -78,31 +81,44 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
 
     api = BabyDaybookApi(websession, on_token_refreshed=_persist_refresh_token)
 
-    options = entry.options or {}
-    # What the coordinator below is built from, taken *before* the first refresh:
-    # an options save during that refresh must not be recorded as if the running
-    # coordinator had been built from it (see the check at the end of setup).
-    setup_snapshot = _setup_snapshot(entry)
-    coordinator = BabyDaybookCoordinator(
-        hass,
-        api=api,
-        session=session,
-        baby_uids=list(entry.data.get(CONF_BABIES, [])),
-        all_babies=bool(entry.data.get(CONF_ALL_BABIES, False)),
-        nap_count_override=options.get(CONF_NAP_COUNT),
-        update_interval=timedelta(
-            seconds=int(options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL))
-        ),
-    )
+    # Build from the scope the entry has *now*, and check again after polling:
+    # an options save can land while the first refresh is in flight (no update
+    # listener is registered yet), and the platforms are about to be handed
+    # entities for whatever the coordinator polled. Starting again from the newer
+    # entry — rather than exposing this candidate and relying on the reload at the
+    # end to undo it — is what keeps a narrowed selection from being published at
+    # all.
+    for _ in range(MAX_SETUP_ATTEMPTS):
+        options = entry.options or {}
+        setup_snapshot = _setup_snapshot(entry)
+        coordinator = BabyDaybookCoordinator(
+            hass,
+            api=api,
+            session=session,
+            baby_uids=list(entry.data.get(CONF_BABIES, [])),
+            all_babies=bool(entry.data.get(CONF_ALL_BABIES, False)),
+            nap_count_override=options.get(CONF_NAP_COUNT),
+            update_interval=timedelta(
+                seconds=int(options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL))
+            ),
+        )
 
-    try:
-        await coordinator.async_config_entry_first_refresh()
-    except ConfigEntryAuthFailed:
-        raise
-    except BabyDaybookAuthError as err:  # pragma: no cover - first refresh wraps it
-        raise ConfigEntryAuthFailed(str(err)) from err
-    except BabyDaybookError as err:
-        raise ConfigEntryNotReady(str(err)) from err
+        try:
+            await coordinator.async_config_entry_first_refresh()
+        except ConfigEntryAuthFailed:
+            raise
+        except BabyDaybookAuthError as err:  # pragma: no cover - first refresh wraps it
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except BabyDaybookError as err:
+            raise ConfigEntryNotReady(str(err)) from err
+
+        if _setup_snapshot(entry) == setup_snapshot:
+            break
+        _LOGGER.debug(
+            "Baby Daybook: the entry changed while the first refresh ran, setting up from it"
+        )
+    else:
+        raise ConfigEntryNotReady("The entry kept changing while setting up")
 
     entry.runtime_data = BabyDaybookRuntimeData(
         api=api,
@@ -113,10 +129,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     if _setup_snapshot(entry) != setup_snapshot:
-        # Options were saved while the first refresh was in flight: the
-        # coordinator runs the older ones and no update listener existed to catch
-        # the change, so nothing would ever compare them again. Set the entry up
-        # again, from the options it now has.
+        # Anything saved between the last check and the listener below landing is
+        # still only sitting in the entry: set up again, from what it now says.
         hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
     return True
 

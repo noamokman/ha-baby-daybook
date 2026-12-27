@@ -148,7 +148,11 @@ class BabyDaybookConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         """Recover a session the backend has revoked."""
-        self._email = str(entry_data.get(CONF_EMAIL, ""))
+        # The title is the account email, so an entry that predates storing it
+        # still prefills the form instead of asking for a blank one.
+        self._email = str(
+            entry_data.get(CONF_EMAIL) or self._get_reauth_entry().title or ""
+        )
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
@@ -199,6 +203,9 @@ class BabyDaybookConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> dict[str, Any]:
         """Everything a fresh entry is built from."""
         return {
+            # Reauthentication reads the email back to prefill its form, so it
+            # has to be stored — only the password is never kept.
+            CONF_EMAIL: self._email,
             CONF_REFRESH_TOKEN: self._session.refresh_token,
             CONF_USER_ID: self._session.user_id,
             CONF_BABIES: baby_uids,
@@ -269,7 +276,13 @@ class BabyDaybookOptionsFlow(OptionsFlow):
             ),
         }
         if baby_options:
-            schema[vol.Required(CONF_ALL_BABIES, default=bool(entry.data.get(CONF_ALL_BABIES)))] = (
+            # An entry written before the switch existed follows every baby with
+            # an empty list, so the form shows that rather than a switch that is
+            # off while the coordinator follows all of them.
+            follows_every_baby = bool(entry.data.get(CONF_ALL_BABIES)) or not entry.data.get(
+                CONF_BABIES
+            )
+            schema[vol.Required(CONF_ALL_BABIES, default=follows_every_baby)] = (
                 selector.BooleanSelector()
             )
             schema[
