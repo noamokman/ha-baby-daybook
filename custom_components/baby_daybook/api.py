@@ -65,6 +65,16 @@ class BabyDaybookApiError(BabyDaybookError):
         self.code = code
 
 
+class BabyDaybookPermissionError(BabyDaybookApiError):
+    """The account is not allowed to read that document any more.
+
+    A decision, not a hiccup: retrying it changes nothing, so the coordinator
+    drops the baby instead of serving a cache the app refuses to confirm. Kept a
+    subclass of ``BabyDaybookApiError`` so the sign-in paths, which read a 403 as
+    "these credentials are wrong", keep working unchanged.
+    """
+
+
 class BabyDaybookConnectionError(BabyDaybookError):
     """The backend could not be reached."""
 
@@ -177,8 +187,12 @@ class BabyDaybookApi:
             code = None
             if isinstance(error, dict):
                 code = error.get("status") or error.get("code")
-            raise BabyDaybookApiError(
-                f"Baby Daybook request failed ({response.status}): {message}",
+            message = f"Baby Daybook request failed ({response.status}): {message}"
+            error_class: type[BabyDaybookApiError] = BabyDaybookApiError
+            if response.status == 403 and _is_denial_code(code):
+                error_class = BabyDaybookPermissionError
+            raise error_class(
+                message,
                 status=response.status,
                 code=str(code) if code else None,
             )
@@ -415,6 +429,18 @@ def _truthy(value: Any) -> bool:
     return False
 
 
+# A denial and a throttle can both arrive as 403: Firestore says
+# ``PERMISSION_DENIED``/``FORBIDDEN`` for the first and ``rateLimitExceeded`` /
+# ``quotaExceeded`` for the second. Only the first is final.
+_DENIAL_CODES = {"PERMISSIONDENIED", "FORBIDDEN", "UNAUTHENTICATED"}
+
+
+def _is_denial_code(code: Any) -> bool:
+    if not code:
+        return False
+    return str(code).upper().replace("_", "").replace("-", "") in _DENIAL_CODES
+
+
 def _auth_message(err: BabyDaybookApiError) -> str:
     text = str(err).upper()
     if "EMAIL_NOT_FOUND" in text:
@@ -443,6 +469,7 @@ __all__ = [
     "BabyDaybookAuthError",
     "BabyDaybookConnectionError",
     "BabyDaybookError",
+    "BabyDaybookPermissionError",
     "BabyDaybookSession",
     "account_email_redacted",
     "baby_document_id",

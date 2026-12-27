@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -18,6 +19,7 @@ from .api import (
     BabyDaybookAuthError,
     BabyDaybookConnectionError,
     BabyDaybookError,
+    BabyDaybookPermissionError,
     BabyDaybookSession,
     baby_document_id,
 )
@@ -160,49 +162,91 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         data = BabyDaybookData()
         failures: list[BabyDaybookError] = []
         for uid in selected:
-            baby = _carry_forward(previous.get(uid), uid)
-            try:
-                profile = await self.api.async_get_baby(self.session, uid)
-                if profile is None:
-                    continue  # gone from the account
-                baby.profile = profile
-                await self._async_refresh_activities(baby, now)
-                await self._async_refresh_metadata(baby, now)
-                baby.summary = summary_module.build_summary(
-                    baby.profile,
-                    activities=baby.activities,
-                    growth=baby.growth,
-                    teeth=baby.teeth,
-                    daily_notes=baby.daily_notes,
-                    now=now,
-                    tz=tz,
-                    nap_count_override=self.nap_count_override,
-                )
-            except BabyDaybookAuthError:
-                raise
-            except BabyDaybookError as err:
-                # One baby's failure is not the account's: publish the payload the
-                # other babies have rather than freezing all of them. A baby whose
-                # read fails keeps the payload it already had — the entity
-                # platforms register the babies they are handed, so one that only
-                # becomes readable later is not lost.
-                held = previous.get(uid)
-                if held is None:
-                    _LOGGER.debug("Baby Daybook: skipping %s, could not be read: %s", uid, err)
-                    failures.append(err)
-                    continue
-                stale_since = held.stale_since or now
-                _LOGGER.debug(
-                    "Baby Daybook: keeping the last good payload for %s (stale since %s): %s",
-                    uid, stale_since.isoformat(), err,
-                )
-                data.babies[uid] = replace(held, stale_since=stale_since)
-                continue
-            data.babies[uid] = baby
+            baby, failure = await self._async_load_baby(uid, previous.get(uid), now, tz)
+            if failure is not None:
+                failures.append(failure)
+            if baby is not None:
+                data.babies[uid] = baby
 
         if not data.babies:
             raise UpdateFailed(str(failures[0]) if failures else "No baby could be loaded")
         return data
+
+    async def _async_load_baby(
+        self,
+        uid: str,
+        held: BabyData | None,
+        now: datetime,
+        tz: ZoneInfo,
+    ) -> tuple[BabyData | None, BabyDaybookError | None]:
+        """Read one baby and decide what, if anything, to publish for it.
+
+        Failures are contained to this baby so the others keep being served, and
+        what is published says which of the two it is: a fresh payload, or the
+        last good one marked stale. ``None`` means there is nothing to serve — the
+        baby is gone from the account, or the account may no longer read it, which
+        is a decision retrying cannot change and so is not papered over with a
+        cache. A baby that can be neither read nor recovered from cache is
+        reported so an account with nothing left to serve is retried.
+        """
+        baby = _carry_forward(held, uid)
+        try:
+            profile = await self.api.async_get_baby(self.session, uid)
+            if profile is None:
+                _LOGGER.debug("Baby Daybook: %s is gone from the account", uid)
+                return None, None
+            baby.profile = profile
+            await self._async_refresh_activities(baby, now)
+        except BabyDaybookAuthError:
+            raise
+        except BabyDaybookPermissionError as err:
+            _LOGGER.warning("Baby Daybook: no permission to read %s, dropping it: %s", uid, err)
+            return None, None
+        except BabyDaybookError as err:
+            if held is None:
+                _LOGGER.debug("Baby Daybook: skipping %s, could not be read: %s", uid, err)
+                return None, err
+            _LOGGER.debug("Baby Daybook: keeping the last good payload for %s: %s", uid, err)
+            return replace(held, stale_since=held.stale_since or now), None
+
+        # Growth, teething and daily notes are a cache with their own refresh
+        # interval, so a failure here must not throw away the activities this poll
+        # has already reconciled: republishing the older payload would bring back a
+        # row the app has confirmed as deleted.
+        try:
+            await self._async_refresh_metadata(baby, now)
+        except BabyDaybookAuthError:
+            raise
+        except BabyDaybookPermissionError as err:
+            _LOGGER.warning("Baby Daybook: no permission to read %s, dropping it: %s", uid, err)
+            return None, None
+        except BabyDaybookError as err:
+            if held is None:
+                _LOGGER.debug("Baby Daybook: skipping %s, could not be read: %s", uid, err)
+                return None, err
+            _LOGGER.debug(
+                "Baby Daybook: keeping the cached metadata for %s, activities are current: %s",
+                uid, err,
+            )
+            baby.growth = list(held.growth)
+            baby.teeth = list(held.teeth)
+            baby.daily_notes = list(held.daily_notes)
+            baby.metadata_fetched_at = held.metadata_fetched_at
+            baby.stale_since = held.stale_since or now
+        else:
+            baby.stale_since = None
+
+        baby.summary = summary_module.build_summary(
+            baby.profile,
+            activities=baby.activities,
+            growth=baby.growth,
+            teeth=baby.teeth,
+            daily_notes=baby.daily_notes,
+            now=now,
+            tz=tz,
+            nap_count_override=self.nap_count_override,
+        )
+        return baby, None
 
     async def _async_refresh_activities(self, baby: BabyData, now: datetime) -> None:
         """Re-read a rolling window of activities and merge it into the held rows.

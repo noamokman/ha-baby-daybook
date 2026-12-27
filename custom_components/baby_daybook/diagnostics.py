@@ -73,6 +73,9 @@ async def async_get_config_entry_diagnostics(
                 "metadata_fetched_at": baby.metadata_fetched_at.isoformat()
                 if baby.metadata_fetched_at
                 else None,
+                # A held payload must be identifiable in a support download too,
+                # not only in the entity attributes.
+                "data_stale_since": baby.stale_since.isoformat() if baby.stale_since else None,
                 "prediction_input": prediction_input,
                 "prediction_output": summary.prediction if summary else None,
                 "prediction_error": summary.prediction_error if summary else None,

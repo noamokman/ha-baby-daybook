@@ -11,7 +11,10 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.baby_daybook.api import BabyDaybookConnectionError
+from custom_components.baby_daybook.api import (
+    BabyDaybookConnectionError,
+    BabyDaybookPermissionError,
+)
 from custom_components.baby_daybook.const import (
     CONF_BABIES,
     CONF_EMAIL,
@@ -546,6 +549,71 @@ async def test_only_the_selected_babies_profiles_are_read(hass, monkeypatch):
     assert api.profile_calls == [ADAM["uid"]]
 
 
+async def test_a_baby_the_account_cannot_read_is_dropped_not_cached(hass, monkeypatch):
+    """A permission denial is final: the cached payload is not served for it."""
+
+    class DeniedApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+        denied = False
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.denied and baby_uid == OREN["uid"]:
+                raise BabyDaybookPermissionError(
+                    "Firestore said no", status=403, code="PERMISSION_DENIED"
+                )
+            return await super().async_get_baby(session, baby_uid)
+
+    entry = await setup_entry(hass, monkeypatch, api_class=DeniedApi, **{CONF_BABIES: []})
+    assert hass.states.get("sensor.oren_age_months").state != "unavailable"
+
+    DeniedApi.denied = True
+    await _refresh(entry, hass)
+
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.last_update_success is True
+    assert set(coordinator.data.babies) == {ADAM["uid"]}
+    # Gone unavailable rather than serving a reading the app will not confirm.
+    assert hass.states.get("sensor.oren_age_months").state == "unavailable"
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+
+    # ...and it comes back by itself once the account may read it again.
+    DeniedApi.denied = False
+    await _refresh(entry, hass)
+    assert hass.states.get("sensor.oren_age_months").state != "unavailable"
+
+
+async def test_a_metadata_failure_keeps_the_activities_already_reconciled(hass, monkeypatch):
+    """A row the app deleted must not come back when the metadata read fails."""
+
+    class MutableMetadataApi(MutableApi):
+        metadata_broken = False
+
+        async def async_list_growth(self, session, baby_uid):
+            if self.metadata_broken:
+                raise BabyDaybookConnectionError("Firestore is unhappy")
+            return await super().async_list_growth(session, baby_uid)
+
+    MutableApi.rows[:] = [dict(row) for row in ACTIVITIES]
+    entry = await setup_entry(hass, monkeypatch, api_class=MutableMetadataApi, **{CONF_BABIES: []})
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+
+    # The metadata cache is due again, and the app has deleted the bottle.
+    baby = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
+    baby.metadata_fetched_at = None
+    MutableMetadataApi.metadata_broken = True
+    MutableApi.rows[:] = [row for row in MutableApi.rows if row["uid"] != "a2"]
+    await _refresh(entry, hass)
+
+    coordinator = entry.runtime_data.coordinator
+    adam = hass.states.get("sensor.adam_bottle_volume_today")
+    assert coordinator.last_update_success is True
+    # The deletion landed even though the metadata read failed...
+    assert [row["uid"] for row in coordinator.data.babies[ADAM["uid"]].activities] == ["a1", "a3"]
+    assert adam.state in ("0.0", "0")
+    # ...and the payload says the half that was kept is behind.
+    assert adam.attributes["data_stale"] is True
+
+
 async def test_a_first_refresh_that_reads_no_baby_at_all_is_retried(hass, monkeypatch):
     """Nothing readable means the entry has no devices to offer: retry."""
 
@@ -635,6 +703,15 @@ async def test_a_failed_child_read_does_not_withhold_the_other_children(hass, mo
     assert oren.attributes["data_stale"] is True
     assert oren.attributes["data_stale_since"] is not None
     assert hass.states.get("binary_sensor.oren_sleeping_now").attributes["data_stale"] is True
+
+    # A second failed poll does not restart the clock: the timestamp says when
+    # the held payload *started* being held.
+    held_since = oren.attributes["data_stale_since"]
+    await _refresh(entry, hass)
+    oren = hass.states.get("sensor.oren_bottle_volume_today")
+    assert oren.attributes["data_stale"] is True
+    assert oren.attributes["data_stale_since"] == held_since
+    assert oren.state == "150.0"
 
     # The flag clears as soon as a poll reads the child again.
     HalfBrokenRowsApi.broken = False
