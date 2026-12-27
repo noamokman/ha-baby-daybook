@@ -7,7 +7,11 @@ from typing import Any
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
-from . import BabyDaybookConfigEntry, baby_is_still_selected
+from . import (
+    BabyDaybookConfigEntry,
+    baby_is_still_selected,
+    entry_follows_every_baby,
+)
 from .api import account_email_redacted
 from .const import CONF_BABIES, CONF_EMAIL
 
@@ -97,9 +101,10 @@ async def async_get_config_entry_diagnostics(
                 str(entry.data.get(CONF_EMAIL) or entry.title or "")
             ),
             "selected_babies": entry.data.get(CONF_BABIES, []),
-            # The effective answer, so a legacy entry whose stored list is
-            # empty (following every baby without the flag) reads correctly here.
-            "follow_every_baby": coordinator.select_all_babies,
+            # The effective answer for the entry the download is about, so it
+            # agrees with the babies below even when a save has changed the
+            # selection and the reload has not landed yet.
+            "follow_every_baby": entry_follows_every_baby(entry),
             "last_update_success": coordinator.last_update_success,
             "options": entry.options,
             "poll_interval_seconds": int(

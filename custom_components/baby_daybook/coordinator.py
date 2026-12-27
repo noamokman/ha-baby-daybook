@@ -189,9 +189,10 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         # ones the account stopped listing, and the ones it read as dropped.
         gone: set[str] = set(removed)
         for uid in selected:
-            try:
-                outcome = await self._async_load_baby(uid, previous.get(uid), now, tz)
-            except BabyDaybookAuthError:
+            outcome = await self._async_load_baby(uid, previous.get(uid), now, tz)
+            if outcome.baby is not None:
+                data.babies[uid] = outcome.baby
+            if isinstance(outcome.failure, BabyDaybookAuthError):
                 # Reauthentication has to start, but not before what this poll has
                 # already confirmed is committed: a failed update is what keeps
                 # those children in the payload — and in a diagnostics download —
@@ -205,14 +206,12 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 }
                 recovered.update(data.babies)
                 self.data = BabyDaybookData(babies=recovered)
-                raise
+                raise outcome.failure
             if outcome.dropped:
                 gone.add(uid)
             dropped = dropped or outcome.dropped
             if outcome.failure is not None:
                 failures.append(outcome.failure)
-            if outcome.baby is not None:
-                data.babies[uid] = outcome.baby
 
         if not data.babies and not dropped:
             raise UpdateFailed(str(failures[0]) if failures else "No baby could be loaded")
@@ -248,8 +247,13 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 return _BabyOutcome(dropped=True)
             baby.profile = profile
             await self._async_refresh_activities(baby, now)
-        except BabyDaybookAuthError:
-            raise
+        except BabyDaybookAuthError as err:
+            # The session is finished, but what this poll already reconciled is
+            # not: it goes back with the failure so the poll can commit it rather
+            # than let the exception take it away. An empty profile means the read
+            # failed before this baby had anything of its own, and then there is
+            # nothing to hand back.
+            return _BabyOutcome(baby=baby if baby.profile else None, failure=err)
         except BabyDaybookPermissionError as err:
             _LOGGER.warning("Baby Daybook: no permission to read %s, dropping it: %s", uid, err)
             return _BabyOutcome(dropped=True)
@@ -266,8 +270,11 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         # row the app has confirmed as deleted.
         try:
             await self._async_refresh_metadata(baby, now)
-        except BabyDaybookAuthError:
-            raise
+        except BabyDaybookAuthError as err:
+            # The activities are reconciled and true; the metadata is a cache with
+            # its own interval, so the baby goes back with the failure and the
+            # removals this poll proved are not lost with it.
+            return _BabyOutcome(baby=baby, failure=err)
         except BabyDaybookPermissionError as err:
             _LOGGER.warning("Baby Daybook: no permission to read %s, dropping it: %s", uid, err)
             return _BabyOutcome(dropped=True)

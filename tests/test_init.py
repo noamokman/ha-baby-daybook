@@ -1310,3 +1310,141 @@ async def test_a_save_during_forwarding_schedules_one_reload(hass, monkeypatch):
     await hass.async_block_till_done()
 
     assert scheduled == [entry.entry_id]
+
+
+async def test_a_reconciliation_survives_an_authentication_failure_in_the_same_baby(
+    hass, monkeypatch
+):
+    """Activities reconciled before the metadata read needs auth are still committed."""
+
+    class AuthOnMetadataApi(MutableApi):
+        denied_metadata = False
+
+        async def async_list_growth(self, session, baby_uid):
+            if self.denied_metadata:
+                raise BabyDaybookAuthError("the session is no longer valid")
+            return await super().async_list_growth(session, baby_uid)
+
+    MutableApi.rows[:] = [dict(row) for row in ACTIVITIES]
+    AuthOnMetadataApi.rows = [dict(row) for row in ACTIVITIES]
+    # The metadata cache has its own interval; make the refetch due this poll.
+    monkeypatch.setattr("custom_components.baby_daybook.coordinator.METADATA_REFRESH_SECONDS", 0)
+    entry = await setup_entry(hass, monkeypatch, api_class=AuthOnMetadataApi)
+    assert [
+        row["uid"] for row in entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities
+    ] == ["a1", "a2", "a3"]
+
+    # The app deletes the bottle, Adam's activities prove it gone, and the
+    # metadata read that follows needs a new session.
+    AuthOnMetadataApi.rows[:] = [
+        row for row in AuthOnMetadataApi.rows if row["uid"] != "a2"
+    ]
+    AuthOnMetadataApi.denied_metadata = True
+    await _refresh(entry, hass)
+
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.last_update_success is False
+    # The reconciliation happened before the failure, so it stands.
+    assert [
+        row["uid"] for row in coordinator.data.babies[ADAM["uid"]].activities
+    ] == ["a1", "a3"]
+
+
+async def test_a_denied_baby_comes_back_when_the_app_allows_him_again(hass, monkeypatch):
+    """A permission denial is a decision for that poll, not for good."""
+
+    class DeniedThenAllowedApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+        denied = False
+
+        async def async_list_baby_uids(self, session):
+            return [ADAM["uid"], OREN["uid"]]
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.denied and baby_uid == OREN["uid"]:
+                raise BabyDaybookPermissionError("the app will not show this baby")
+            return await super().async_get_baby(session, baby_uid)
+
+    entry = await setup_entry(
+        hass,
+        monkeypatch,
+        api_class=DeniedThenAllowedApi,
+        **{CONF_ALL_BABIES: True, CONF_BABIES: []},
+    )
+    assert hass.states.get("sensor.oren_age_months").state != "unavailable"
+
+    DeniedThenAllowedApi.denied = True
+    await _refresh(entry, hass)
+
+    assert set(entry.runtime_data.coordinator.data.babies) == {ADAM["uid"]}
+    assert hass.states.get("sensor.oren_age_months").state == "unavailable"
+
+    # The app lets the account read him again: he is served again, no reload.
+    DeniedThenAllowedApi.denied = False
+    await _refresh(entry, hass)
+
+    assert set(entry.runtime_data.coordinator.data.babies) == {ADAM["uid"], OREN["uid"]}
+    assert hass.states.get("sensor.oren_age_months").state != "unavailable"
+
+
+async def test_diagnostics_report_the_entrys_own_selection(hass, monkeypatch):
+    """The reported scope follows the entry, not the runtime the reload will replace."""
+    from custom_components.baby_daybook.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    class TwoBabyApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+    entry = await setup_entry(
+        hass, monkeypatch, api_class=TwoBabyApi, **{CONF_ALL_BABIES: True, CONF_BABIES: []}
+    )
+    assert (await async_get_config_entry_diagnostics(hass, entry))["entry"][
+        "follow_every_baby"
+    ] is True
+
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", lambda *a, **k: None)
+    hass.config_entries.async_update_entry(
+        entry,
+        data={**entry.data, CONF_ALL_BABIES: False, CONF_BABIES: [ADAM["uid"]]},
+    )
+    await hass.async_block_till_done()
+
+    response = await async_get_config_entry_diagnostics(hass, entry)
+    assert response["entry"]["follow_every_baby"] is False
+    assert len(response["babies"]) == 1
+
+
+async def test_a_repeated_sight_of_one_save_still_writes_the_states(hass, monkeypatch):
+    """Deduplicating a reload must not skip publishing what the save changed."""
+    from custom_components.baby_daybook import _schedule_scope_reload
+
+    class TwoBabyApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+    entry = await setup_entry(
+        hass,
+        monkeypatch,
+        api_class=TwoBabyApi,
+        **{CONF_BABIES: [ADAM["uid"], OREN["uid"]]},
+    )
+    scheduled: list[str] = []
+    monkeypatch.setattr(
+        hass.config_entries, "async_schedule_reload", lambda entry_id: scheduled.append(entry_id)
+    )
+
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_BABIES: [ADAM["uid"]]}
+    )
+    await hass.async_block_till_done()
+    assert scheduled == [entry.entry_id]
+    assert hass.states.get("sensor.oren_age_months").state == "unavailable"
+
+    # Something puts a value back (a restored state, an automation), and the same
+    # save is seen a second time: the reload is deduplicated, the write is not.
+    hass.states.async_set("sensor.oren_age_months", "12")
+    _schedule_scope_reload(hass, entry)
+    await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.oren_age_months").state == "unavailable"
+    assert scheduled == [entry.entry_id]

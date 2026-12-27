@@ -73,6 +73,16 @@ def _setup_snapshot(entry: ConfigEntry) -> SetupSnapshot:
     )
 
 
+def entry_follows_every_baby(entry: BabyDaybookConfigEntry) -> bool:
+    """Whether the entry asks for every baby the account lists.
+
+    The flag, or the legacy empty list that predates it: the same reading the
+    coordinator gives the entry, so a report of the effective selection reads
+    correctly before the save that changed it has been reloaded.
+    """
+    return bool(entry.data.get(CONF_ALL_BABIES)) or not entry.data.get(CONF_BABIES)
+
+
 def baby_is_still_selected(entry: BabyDaybookConfigEntry, baby_uid: str) -> bool:
     """Whether the entry still asks for this baby.
 
@@ -81,9 +91,7 @@ def baby_is_still_selected(entry: BabyDaybookConfigEntry, baby_uid: str) -> bool
     answer for itself: a reading for a baby the entry no longer selects cannot be
     undone for whoever already read it.
     """
-    # The same reading the coordinator gives the entry: the flag, or the legacy
-    # empty list that predates it, means every baby the account lists.
-    if entry.data.get(CONF_ALL_BABIES) or not entry.data.get(CONF_BABIES):
+    if entry_follows_every_baby(entry):
         return True
     return baby_uid in entry.data.get(CONF_BABIES, [])
 
@@ -198,10 +206,9 @@ def _schedule_scope_reload(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -
     """
     snapshot = _setup_snapshot(entry)
     runtime = entry.runtime_data
-    if snapshot == runtime.setup_snapshot or runtime.scheduled_for == snapshot:
-        # Unchanged, or a save the update listener has already scheduled for.
+    if snapshot == runtime.setup_snapshot:
+        # Nothing about the scope changed (the refresh token rotating, say).
         return
-    runtime.scheduled_for = snapshot
 
     entity_components = hass.data.get(DATA_INSTANCES, {})
     registry = er.async_get(hass)
@@ -220,6 +227,11 @@ def _schedule_scope_reload(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -
             # update path would look for a source that is not there.
             entity.async_write_ha_state()
 
+    if runtime.scheduled_for == snapshot:
+        # A save the listener has already scheduled for: the states above are the
+        # part that still has to happen, the second reload is not.
+        return
+    runtime.scheduled_for = snapshot
     # Scheduled rather than awaited: this also fires while the entry is still
     # setting up, where the reload has to wait for that setup to finish.
     hass.config_entries.async_schedule_reload(entry.entry_id)

@@ -73,7 +73,8 @@ latest reading from the last good one instead of trusting both.
 
 A baby the account stops listing, or that the app no longer lets the account read, is a
 decision a retry cannot change: it is dropped rather than held, and its entities become
-`unavailable` until the account lists it again. Narrowing the selection in *Configure* reaches
+`unavailable`. Either way it comes back on its own — a later poll that lists him again, or lets
+the account read him again, is enough — so a reinstated baby needs no reload. Narrowing the selection in *Configure* reaches
 the dropped babies the same way, without waiting for a poll — and it is committed even if the
 remaining babies cannot be read at that moment, or if the session needs to be signed in again.
 
