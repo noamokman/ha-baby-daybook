@@ -24,6 +24,9 @@ from custom_components.baby_daybook.const import (
     CONF_USER_ID,
     DOMAIN,
 )
+from custom_components.baby_daybook.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
 
 TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime.now(TZ)
@@ -154,12 +157,12 @@ async def test_selected_baby_is_the_active_one(hass, monkeypatch):
     assert list(coordinator.data.babies) == [ADAM["uid"]]
 
 
-async def test_a_stale_selection_is_not_widened_to_the_whole_account(hass, monkeypatch):
-    """An unknown selection must not turn into "poll every baby on the account".
+async def test_a_stale_selection_serves_nothing_rather_than_widening(hass, monkeypatch):
+    """An unknown selection is not "every baby", and not a failed poll either.
 
-    The entry fails with a message instead of quietly collecting babies nobody
-    selected. That is safe to do because the options flow lists the account's
-    babies even while the entry is failing, so the selection is fixable.
+    Committing the empty set is what keeps the last payload from surviving: a
+    failed update leaves Home Assistant — and a diagnostics download — holding the
+    child the account no longer lists.
     """
     FakeApi.instances.clear()
     await hass.config.async_set_time_zone("Asia/Jerusalem")
@@ -171,9 +174,10 @@ async def test_a_stale_selection_is_not_widened_to_the_whole_account(hass, monke
     )
     entry.add_to_hass(hass)
 
-    assert await hass.config_entries.async_setup(entry.entry_id) is False
+    assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.runtime_data.coordinator.data.babies == {}
+    # Nobody else's data was collected on the way.
     assert not [call for call in FakeApi.instances[-1].calls if call[0] == "activities"]
 
 
@@ -856,3 +860,57 @@ async def test_following_every_baby_wins_over_a_narrow_selection(hass, monkeypat
     )
 
     assert set(entry.runtime_data.coordinator.data.babies) == {ADAM["uid"], OREN["uid"]}
+
+
+async def test_the_last_selected_baby_leaving_membership_is_committed(hass, monkeypatch):
+    """Discovery saying "not there any more" must reach the payload."""
+
+    class LeavingApi(FakeApi):
+        left = False
+
+        async def async_list_baby_uids(self, session):
+            if self.left:
+                return []
+            return await super().async_list_baby_uids(session)
+
+    entry = await setup_entry(hass, monkeypatch, api_class=LeavingApi)
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
+
+    LeavingApi.left = True
+    await _refresh(entry, hass)
+
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.last_update_success is True
+    assert coordinator.data.babies == {}
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "unavailable"
+
+
+async def test_a_failed_membership_read_still_retries(hass, monkeypatch):
+    """An unanswered discovery is not a removal: the held payload survives."""
+
+    class BlindApi(FakeApi):
+        blind = False
+
+        async def async_list_baby_uids(self, session):
+            if self.blind:
+                raise BabyDaybookConnectionError("Firestore is unhappy")
+            return await super().async_list_baby_uids(session)
+
+    entry = await setup_entry(hass, monkeypatch, api_class=BlindApi)
+
+    BlindApi.blind = True
+    await _refresh(entry, hass)
+
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.last_update_success is False
+    assert ADAM["uid"] in coordinator.data.babies
+
+
+async def test_diagnostics_report_the_effective_selection(hass, monkeypatch):
+    """A legacy empty list follows every baby, and a download must say so."""
+    entry = await setup_entry(hass, monkeypatch, **{CONF_BABIES: []})
+
+    response = await async_get_config_entry_diagnostics(hass, entry)
+
+    # The stored list is redacted; the effective answer is what matters here.
+    assert response["entry"]["follow_every_baby"] is True

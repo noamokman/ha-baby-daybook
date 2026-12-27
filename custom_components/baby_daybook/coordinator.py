@@ -156,8 +156,13 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         # profiles are read: a profile that cannot be fetched is a per-baby
         # problem and must not take the whole poll down with it.
         members = await self.api.async_list_baby_uids(self.session)
-        if not members:
-            raise UpdateFailed("The Baby Daybook account has no babies")
+        # Discovery is the account's answer about membership, so an answer that
+        # leaves nothing to serve is a removal to commit rather than a failed
+        # poll: a failed update is what leaves Home Assistant (and a diagnostics
+        # download) holding the child discovery just stopped listing.
+        dropped = not members
+        if dropped:
+            _LOGGER.debug("Baby Daybook: the account lists no babies")
 
         if self.select_all_babies:
             selected = list(members)
@@ -167,14 +172,14 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 # The selection is authoritative: an empty intersection means the
                 # chosen babies are gone, not that the account's other babies are
                 # now wanted. Polling them would collect what nobody selected.
-                raise UpdateFailed(
-                    "None of the babies this entry is set up for are on the account any more"
+                _LOGGER.debug(
+                    "Baby Daybook: none of the selected babies are on the account any more"
                 )
+                dropped = True
 
         previous = self.data.babies if self.data else {}
         data = BabyDaybookData()
         failures: list[BabyDaybookError] = []
-        dropped = False
         for uid in selected:
             outcome = await self._async_load_baby(uid, previous.get(uid), now, tz)
             dropped = dropped or outcome.dropped

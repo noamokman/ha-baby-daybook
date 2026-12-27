@@ -322,3 +322,36 @@ async def test_following_every_baby_is_an_explicit_choice(hass, fetch_babies):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_ALL_BABIES] is True
     assert result["data"][CONF_BABIES] == []
+
+
+def _selector(schema, key):
+    return next((value for marker, value in schema.schema.items() if str(marker) == key), None)
+
+
+async def test_options_save_when_no_profiles_can_be_offered(hass, account_babies):
+    """The baby editor being absent is not an empty selection."""
+    account_babies([])  # discovery worked, the account lists no profiles
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user-123",
+        data={
+            CONF_EMAIL: "noam@example.com",
+            CONF_REFRESH_TOKEN: "r",
+            CONF_USER_ID: "user-123",
+            CONF_BABIES: ["adam0001"],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert _selector(result["data_schema"], CONF_BABIES) is None
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_POLL_INTERVAL: 120}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_POLL_INTERVAL] == 120
+    # The saved scope is left alone rather than read as "nothing".
+    assert entry.data[CONF_BABIES] == ["adam0001"]

@@ -214,9 +214,17 @@ class BabyDaybookOptionsFlow(OptionsFlow):
 
         errors: dict[str, str] = {}
         if user_input is not None:
-            all_babies = bool(user_input.pop(CONF_ALL_BABIES, False))
-            selected = list(user_input.pop(CONF_BABIES, None) or [])
-            if not all_babies and not selected:
+            # The baby fields are only offered when the account listed profiles,
+            # so their absence means the editor was not shown — not that the user
+            # chose nothing. Saving poll interval or nap count must still work.
+            offered = CONF_BABIES in user_input or CONF_ALL_BABIES in user_input
+            all_babies = bool(
+                user_input.pop(CONF_ALL_BABIES, entry.data.get(CONF_ALL_BABIES, False))
+            )
+            selected = list(
+                user_input.pop(CONF_BABIES, entry.data.get(CONF_BABIES, [])) or []
+            )
+            if offered and not all_babies and not selected:
                 errors[CONF_BABIES] = "select_at_least_one"
             else:
                 if all_babies != bool(entry.data.get(CONF_ALL_BABIES, False)) or list(
