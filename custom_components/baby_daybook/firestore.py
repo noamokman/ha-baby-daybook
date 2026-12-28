@@ -15,6 +15,7 @@ build query filters (the write path is a later phase).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -169,13 +170,22 @@ def field_filter_query(
     op: str,
     value: Any,
     *,
-    order_by: str | None = None,
+    order_by: str | Sequence[str] | None = None,
     direction: str = "DESCENDING",
     limit: int | None = None,
+    start_after: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build the ``structuredQuery`` for ``documents:runQuery``.
 
     ``op`` is one of the Firestore operator names, e.g. ``GREATER_THAN``.
+    ``order_by`` takes one field or several, which is how a query that pages by
+    ``start_after`` keeps a total order at a page boundary: every Firestore index
+    carries ``__name__`` as its last field, so naming it does not cost an index.
+    ``start_after`` is the cursor, already encoded, because a cursor value that
+    names a document is a ``referenceValue`` and not a string. It is sent as
+    ``startAt`` with ``before: false``: the REST query has no ``startAfter``
+    field, and an exclusive ``startAt`` is what the client libraries call
+    ``start_after``.
     """
     query: dict[str, Any] = {
         "from": [{"collectionId": collection_id}],
@@ -188,7 +198,12 @@ def field_filter_query(
         },
     }
     if order_by is not None:
-        query["orderBy"] = [{"field": {"fieldPath": order_by}, "direction": direction}]
+        fields = [order_by] if isinstance(order_by, str) else list(order_by)
+        query["orderBy"] = [
+            {"field": {"fieldPath": field}, "direction": direction} for field in fields
+        ]
+    if start_after is not None:
+        query["startAt"] = {"values": list(start_after), "before": False}
     if limit is not None:
         query["limit"] = limit
     return {"structuredQuery": query}

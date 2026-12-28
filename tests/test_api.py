@@ -18,6 +18,7 @@ from custom_components.baby_daybook.api import (
     BabyDaybookAuthError,
     BabyDaybookPermissionError,
 )
+from custom_components.baby_daybook.const import DOCUMENT_ROOT, MAX_INCREMENT_PAGES
 
 
 class _Session:
@@ -209,7 +210,10 @@ async def test_the_incremental_read_follows_the_write_timestamp(monkeypatch):
         "op": "GREATER_THAN",
         "value": {"timestampValue": "2026-12-28T06:00:00Z"},
     }
-    assert structured["orderBy"] == [{"field": {"fieldPath": "svt"}, "direction": "ASCENDING"}]
+    assert structured["orderBy"] == [
+        {"field": {"fieldPath": "svt"}, "direction": "ASCENDING"},
+        {"field": {"fieldPath": "__name__"}, "direction": "ASCENDING"},
+    ]
 
 
 async def test_the_log_listing_returns_the_rows_oldest_first(monkeypatch):
@@ -227,3 +231,144 @@ async def test_the_log_listing_returns_the_rows_oldest_first(monkeypatch):
     listed = await api.async_list_actions(_Session(), "adam0001")
 
     assert [row["uid"] for row in listed] == ["a", "b"]
+
+
+def _activity_document(uid: str, stamp: str | None) -> dict:
+    """One ``dailyActions`` document, named the way Firestore names them."""
+    fields = {"uid": {"stringValue": uid}}
+    if stamp is not None:
+        fields["svt"] = {"timestampValue": stamp}
+    return {
+        "name": f"{DOCUMENT_ROOT}/babyData/babyUid_adam0001/dailyActions/{uid}",
+        "fields": fields,
+    }
+
+
+def _paging_api(monkeypatch, documents):
+    """An api whose runQuery enforces the limit and pages off the cursor sent.
+
+    The continuation is read out of the ``startAt`` values, so the client gets
+    exactly what the backend would give a client that stopped at page one: that
+    same page, for ever.
+    """
+    api = BabyDaybookApi(None)
+    calls: list[dict] = []
+
+    async def _json(method, url, **kwargs):
+        # A client that pages for ever must fail here rather than hang the suite.
+        assert len(calls) < MAX_INCREMENT_PAGES + 5, "the client kept asking"
+        structured = kwargs["json_body"]["structuredQuery"]
+        cursor = structured.get("startAt", {}).get("values")
+        start = 0
+        if cursor:
+            named = cursor[-1]["referenceValue"].rsplit("/", 1)[-1]
+            start = 1 + next(
+                index
+                for index, document in enumerate(documents)
+                if document["name"].rsplit("/", 1)[-1] == named
+            )
+        calls.append(structured)
+        page = documents[start : start + structured["limit"]]
+        return [{"document": document} for document in page]
+
+    async def _headers(session):
+        return {}
+
+    monkeypatch.setattr(api, "_request_json", _json)
+    monkeypatch.setattr(api, "_auth_headers", _headers)
+    return api, calls
+
+
+SINCE = datetime(2026, 12, 28, 5, 0, tzinfo=UTC)
+
+
+async def test_the_increment_is_drained_instead_of_stopping_at_one_page(monkeypatch):
+    """A full page must not become the answer for ever.
+
+    ``svt`` stamps a bulk rewrite of many rows within seconds of each other, so
+    a page can be filled with rows the caller already holds. Reading only that
+    page leaves the cursor exactly where it was and the rows behind it unseen
+    until the next daily listing, which is what makes a successful poll report no
+    progress at all.
+    """
+    documents = [
+        _activity_document(f"r{index}", f"2026-12-28T06:{index:02d}:00Z") for index in range(7)
+    ]
+    api, calls = _paging_api(monkeypatch, documents)
+
+    rows = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
+
+    assert [row["uid"] for row in rows] == [f"r{index}" for index in range(7)]
+    assert len(calls) == 3
+    # The next page is asked for by cursor, never by position: an ``offset`` is
+    # billed a read for every document it skips.
+    assert "startAt" not in calls[0]
+    assert "offset" not in calls[1]
+    assert calls[1]["startAt"] == {
+        "values": [
+            {"timestampValue": "2026-12-28T06:02:00Z"},
+            {
+                "referenceValue": f"{DOCUMENT_ROOT}/babyData"
+                "/babyUid_adam0001/dailyActions/r2"
+            },
+        ],
+        "before": False,
+    }
+
+
+async def test_rows_that_share_a_write_time_cross_a_page_by_name(monkeypatch):
+    """One ``svt`` for several rows cannot be ordered by position alone, which is
+    what the document name in the cursor is for."""
+    documents = [_activity_document(f"t{index}", "2026-12-28T06:00:00Z") for index in range(4)]
+    api, calls = _paging_api(monkeypatch, documents)
+
+    rows = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
+
+    assert [row["uid"] for row in rows] == ["t0", "t1", "t2", "t3"]
+    assert len(calls) == 2
+    assert calls[1]["startAt"]["values"][1]["referenceValue"].endswith("dailyActions/t2")
+
+
+async def test_a_page_whose_last_row_has_no_write_time_is_not_continued(monkeypatch):
+    """Nothing to order the next page by: what was read stands, and the next poll
+    asks again from the cursor this read moves."""
+    documents = [
+        _activity_document("a0", "2026-12-28T06:00:00Z"),
+        _activity_document("a1", "2026-12-28T06:01:00Z"),
+        _activity_document("a2", "2026-12-28T06:02:00Z"),
+        _activity_document("a3", "2026-12-28T06:03:00Z"),
+        _activity_document("a4", "2026-12-28T06:04:00Z"),
+        _activity_document("a5", None),
+    ]
+    api, calls = _paging_api(monkeypatch, documents)
+
+    rows = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
+
+    assert [row["uid"] for row in rows] == [f"a{index}" for index in range(6)]
+    assert len(calls) == 2
+
+
+async def test_a_backend_that_repeats_a_page_ends_the_drain(monkeypatch):
+    """The drain is bounded: a backend that keeps answering with the same full
+    page must not spin a poll, whatever it says about the cursor."""
+    api = BabyDaybookApi(None)
+    calls = 0
+
+    async def _json(method, url, **kwargs):
+        nonlocal calls
+        # The same valve as the paging fake: a client that never stops fails.
+        calls += 1
+        assert calls < MAX_INCREMENT_PAGES + 5, "the client kept asking"
+        page = [_activity_document(f"p{index}", "2026-12-28T06:00:00Z") for index in range(3)]
+        return [{"document": document} for document in page]
+
+    async def _headers(session):
+        return {}
+
+    monkeypatch.setattr(api, "_request_json", _json)
+    monkeypatch.setattr(api, "_auth_headers", _headers)
+
+    rows = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
+
+    assert calls == MAX_INCREMENT_PAGES
+    assert len(rows) == 3 * MAX_INCREMENT_PAGES

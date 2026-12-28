@@ -34,6 +34,10 @@ FIRESTORE_URL: Final = (
     f"https://firestore.googleapis.com/v1/projects/{FIREBASE_PROJECT_ID}"
     "/databases/(default)/documents"
 )
+# The same root as it appears inside the API's own values: a query cursor that
+# names a document (the ``__name__`` tie-breaker) carries it as a
+# ``referenceValue``, and that value is the document's full path, not a URL.
+DOCUMENT_ROOT: Final = f"projects/{FIREBASE_PROJECT_ID}/databases/(default)/documents"
 
 CONF_EMAIL: Final = "email"
 CONF_PASSWORD: Final = "password"
@@ -67,6 +71,12 @@ ACTIVITY_RETENTION_DAYS: Final = 14
 SVT_CURSOR_OVERLAP: Final = timedelta(minutes=10)
 # Firestore page size for `documents:runQuery` and for listing a collection.
 QUERY_PAGE_SIZE: Final = 300
+# How many pages one incremental read may drain before returning what it has. The
+# bound is a stop for a backend that keeps answering with full pages, not a budget:
+# 40 pages is 12,000 rows, more than the whole collection of any account measured.
+# Hitting it is not an error — the cursor moves to what was read, and the next poll
+# carries on from there.
+MAX_INCREMENT_PAGES: Final = 40
 # The log is listed again this often, as a safety net: a `svt` poll sees an edit,
 # a correction and a soft delete, but not a row that disappears from the
 # collection without one.

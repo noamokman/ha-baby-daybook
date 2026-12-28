@@ -32,13 +32,15 @@ from .const import (
     ANDROID_PACKAGE_NAME,
     COLLECTION_ACTIONS,
     COLLECTION_GROWTH,
+    DOCUMENT_ROOT,
     FIREBASE_API_KEY,
     FIRESTORE_URL,
     IDENTITY_TOOLKIT_URL,
+    MAX_INCREMENT_PAGES,
     QUERY_PAGE_SIZE,
     SECURE_TOKEN_URL,
 )
-from .firestore import decode_baby, decode_document, field_filter_query
+from .firestore import decode_baby, decode_document, encode_value, field_filter_query
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -473,19 +475,60 @@ class BabyDaybookApi:
         a correction and a soft delete all bump it, so those reach Home Assistant
         instead of staying invisible behind a newer-than-the-newest-startMillis
         query.
+
+        The whole result is paged through here. One page is not enough: ``svt``
+        stamps a bulk rewrite of many rows within seconds of each other, so a
+        page can be filled entirely with rows the caller already holds — ones
+        inside the overlap the cursor reaches back. A caller that stopped at the
+        first page would neither advance its cursor nor see the rows behind them,
+        and would get that same page for ever until the next daily listing. The
+        next page is asked for with a cursor on the last row read, ordered by
+        ``svt`` and then by the document name: a cursor that skips documents by
+        position (``offset``) is billed a read for every document it skips, and
+        the name is what keeps two rows that share an ``svt`` from straddling a
+        page boundary.
         """
         parent = f"babyData/{baby_document_id(baby_uid)}"
-        query = field_filter_query(
-            COLLECTION_ACTIONS,
-            "svt",
-            "GREATER_THAN",
-            since,
-            order_by="svt",
-            direction="ASCENDING",
-            limit=limit,
+        rows: list[dict[str, Any]] = []
+        cursor: list[dict[str, Any]] | None = None
+        # The loop is bounded, so a poll cannot spin on a backend that keeps
+        # answering with full pages: 40 pages is 12,000 rows, more than the whole
+        # collection of any account this was measured against (~4,400). Reaching
+        # it is not an error — what was read is returned, and the next poll asks
+        # again from the cursor this read moved.
+        for _ in range(MAX_INCREMENT_PAGES):
+            query = field_filter_query(
+                COLLECTION_ACTIONS,
+                "svt",
+                "GREATER_THAN",
+                since,
+                order_by=("svt", "__name__"),
+                direction="ASCENDING",
+                limit=limit,
+                start_after=cursor,
+            )
+            page = await self.async_run_query(session, parent, query)
+            rows.extend(row["data"] for row in page)
+            # A page that is not full is the end of the result: with a limit set,
+            # matching fewer documents is the only way this says "nothing left".
+            if len(page) < limit:
+                return rows
+            cursor = _start_after(page[-1])
+            if cursor is None:
+                # A row with no readable write time cannot order the next page,
+                # and the row after it is not worth guessing at: what was read is
+                # returned, and the next poll asks again from the cursor it moves
+                # to — no row can be lost by stopping here.
+                _LOGGER.debug(
+                    "Baby Daybook: the increment for %s has no write time to page on",
+                    baby_uid,
+                )
+                return rows
+        _LOGGER.debug(
+            "Baby Daybook: the increment for %s did not reach the end of the result",
+            baby_uid,
         )
-        rows = await self.async_run_query(session, parent, query)
-        return [row["data"] for row in rows]
+        return rows
 
     async def async_list_growth(self, session: BabyDaybookSession, baby_uid: str) -> list[dict[str, Any]]:
         """Growth measurements, newest first.
@@ -499,6 +542,22 @@ class BabyDaybookApi:
         rows = [document["data"] for document in documents]
         rows.sort(key=lambda row: row.get("dateMillis") or 0, reverse=True)
         return rows
+
+
+def _start_after(row: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    """The cursor that asks for the page after ``row``.
+
+    The query orders by ``svt`` and then by the document name, so the cursor is
+    those two values — the name as a document *reference*, which is the only
+    shape a ``__name__`` cursor has. ``None`` when the row carries no readable
+    write time or no path, because then there is nothing to order the next page
+    by and a page built on a guess is worse than not asking for one.
+    """
+    stamp = (row.get("data") or {}).get("svt")
+    path = row.get("path")
+    if not isinstance(stamp, datetime) or not path:
+        return None
+    return [encode_value(stamp), {"referenceValue": f"{DOCUMENT_ROOT}/{path}"}]
 
 
 def _truthy(value: Any) -> bool:

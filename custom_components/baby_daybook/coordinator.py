@@ -247,6 +247,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         # previous payload would keep serving the baby the account just stopped
         # letting us read, in the entities and in a diagnostics download alike.
         # Only a failure that a retry could fix is worth raising for.
+        self._reconcile_cannot_read(selected)
         return data
 
     async def _async_load_baby(
@@ -336,7 +337,18 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         return _BabyOutcome(baby=self._summarize(baby, now, tz))
 
     def _cannot_read_issue_id(self, uid: str) -> str:
-        return f"cannot_read_baby_{uid}"
+        """One notice per account AND baby.
+
+        The config flow's unique id is the account (``session.user_id``), so two
+        entries can follow the same baby. A baby-only key would let one account's
+        successful poll delete the notice standing for the other account's
+        denial, which is the only actionable signal that account has.
+        """
+        return f"{self._cannot_read_prefix()}{uid}"
+
+    def _cannot_read_prefix(self) -> str:
+        """The part of the id that says which account's notices these are."""
+        return f"cannot_read_baby_{self.session.user_id}_"
 
     def _report_cannot_read(self, uid: str, baby: BabyData, err: BabyDaybookError) -> None:
         """Make a baby that cannot be read visible instead of silently absent.
@@ -361,6 +373,27 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
 
     def _clear_cannot_read(self, uid: str) -> None:
         ir.async_delete_issue(self.hass, DOMAIN, self._cannot_read_issue_id(uid))
+
+    def _reconcile_cannot_read(self, served: Iterable[str]) -> None:
+        """Drop this account's notices for babies this poll no longer serves.
+
+        A notice describes a decision the account made about one baby, so it is
+        scoped to the entry's current selection: once the baby is off the account
+        or out of the selection, no poll visits it again and neither per-baby
+        clear path ever runs — the selection is what the entry thinks, and a
+        reload builds a coordinator that never looks at that baby at all. The
+        callers only reach this on a poll whose membership read succeeded, so a
+        failure never takes a notice away with it.
+        """
+        prefix = self._cannot_read_prefix()
+        keep = {self._cannot_read_issue_id(uid) for uid in served}
+        stale = [
+            issue_id
+            for (domain, issue_id) in list(ir.async_get(self.hass).issues)
+            if domain == DOMAIN and issue_id.startswith(prefix) and issue_id not in keep
+        ]
+        for issue_id in stale:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     def _summarize(self, baby: BabyData, now: datetime, tz: ZoneInfo) -> BabyData:
         """Build a baby's summary from what this poll has, for publishing it.
@@ -409,8 +442,14 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             # that is simply not in it any more is not held either.
             held: dict[str, dict[str, Any]] = {}
         else:
+            # The fallback is the listing's own time, not this poll's: a listing
+            # that held nothing leaves no watermark, and reading "now" back ten
+            # minutes every poll would step over whatever was written between one
+            # poll and the next whenever a read fails for longer than the overlap.
+            # Fixed here means fixed until a read actually returns a row.
+            since = baby.last_svt or baby.log_listed_at or now
             rows = await self.api.async_list_actions_changed_since(
-                self.session, baby.uid, (baby.last_svt or now) - SVT_CURSOR_OVERLAP
+                self.session, baby.uid, since - SVT_CURSOR_OVERLAP
             )
             # An increment only reports writes, so it merges into what is held.
             held = {str(row.get("uid")): row for row in baby.activities}

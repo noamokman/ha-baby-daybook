@@ -138,7 +138,7 @@ backend only indexes that collection on `svt`, the server timestamp of each row'
 query filtered *or* sorted on `startMillis` is refused outright. So the log is read like this:
 
 * **At setup, and once a day after that**: one full listing of `dailyActions` per baby, page by page.
-  On a two-year-old's account that is ~8,000 reads, once.
+  That costs one read per row — ~8,000 for a two-year-old — *every day*, not once.
 * **Every poll (default 60 s)**: 1 read for the baby profile, plus one `runQuery` for the rows whose
   `svt` moved since the newest one held — normally an empty answer, 0–2 rows.
 * **Every 10 minutes**: growth / teething / daily notes are re-read (they change rarely).
@@ -150,11 +150,17 @@ all: every write bumps it, so the changed row comes back in the next poll instea
 reload. The once-a-day listing is the safety net for the one thing a write cannot announce — a row
 that leaves the collection without one.
 
-That works out at roughly **1,000–2,000 reads/day** at the default interval (1,440 polls × about one
-read, plus the daily listing), so the free tier is no longer the constraint the earlier design made
-it. The poll interval in *Configure* → options still divides the poll half of that; the options flow
-also exposes a **nap-count override** for the prediction, in case the app's
-`sleepPredictionNapCount` disagrees with what your baby actually does.
+That is not the whole bill, because the listing is charged per row and runs whatever the poll
+interval is. Per baby per day it works out as **one read per row in the collection, plus two reads per
+poll** — the profile and the `svt` query (a query costs a read even when it matches nothing) — plus
+the metadata reads every 10 minutes. At the default 60 s that is **2 × 1,440 = 2,880**, so on the
+account this was built against (~4,400 rows) roughly **7,000 reads/day per baby**, and a two-year-old's
+~8,000 rows puts it near **11,000**. Slower polling divides only the poll half: the daily listing costs
+what the collection costs however rarely it runs. Comfortable inside Firestore's 50,000/day free tier —
+a few babies, not free — and every row an increment returns is billed on top. The poll interval in
+*Configure* → options is what sets the polling half; the options flow also exposes a **nap-count
+override** for the prediction, in case the app's `sleepPredictionNapCount` disagrees with what your
+baby actually does.
 
 ## Troubleshooting
 

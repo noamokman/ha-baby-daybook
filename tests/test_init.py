@@ -18,6 +18,7 @@ from custom_components.baby_daybook.api import (
     BabyDaybookAuthError,
     BabyDaybookConnectionError,
     BabyDaybookPermissionError,
+    BabyDaybookSession,
 )
 from custom_components.baby_daybook.const import (
     CONF_ALL_BABIES,
@@ -28,6 +29,10 @@ from custom_components.baby_daybook.const import (
     CONF_USER_ID,
     DOMAIN,
     SVT_CURSOR_OVERLAP,
+)
+from custom_components.baby_daybook.coordinator import (
+    BabyData,
+    BabyDaybookCoordinator,
 )
 from custom_components.baby_daybook.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -72,6 +77,11 @@ def soft_delete(rows: list[dict], uid: str) -> None:
         if row["uid"] == uid:
             row["deleted"] = 1
             row["svt"] = stamp
+
+
+def cannot_read_key(uid: str, user_id: str = "user-123") -> str:
+    """The repair notice's issue id: one per account AND baby."""
+    return f"cannot_read_baby_{user_id}_{uid}"
 
 
 ACTIVITIES = with_svt(
@@ -903,7 +913,7 @@ async def test_a_denial_at_setup_serves_nothing_at_all(hass, monkeypatch):
     assert hass.states.get("sensor.adam_bottle_volume_today") is None
     # The drop is not silent: a denial is a decision the account made, and it is
     # reported instead of leaving the integration with nothing and no reason.
-    issue = ir.async_get(hass).issues[(DOMAIN, f"cannot_read_baby_{ADAM['uid']}")]
+    issue = ir.async_get(hass).issues[(DOMAIN, cannot_read_key(ADAM["uid"]))]
     assert issue.translation_key == "cannot_read_baby"
     assert issue.translation_placeholders["baby"] == ADAM["uid"]
     assert issue.severity == ir.IssueSeverity.ERROR
@@ -920,7 +930,7 @@ async def test_the_repair_issue_clears_when_the_baby_can_be_read_again(hass, mon
                 raise BabyDaybookPermissionError("no", status=403, code="PERMISSION_DENIED")
             return await super().async_get_baby(session, baby_uid)
 
-    key = (DOMAIN, f"cannot_read_baby_{ADAM['uid']}")
+    key = (DOMAIN, cannot_read_key(ADAM["uid"]))
     entry = await setup_entry(hass, monkeypatch, api_class=DeniedUntilFixedApi)
     assert key in ir.async_get(hass).issues
 
@@ -1632,3 +1642,182 @@ async def test_a_held_payload_survives_an_authentication_failure(hass, monkeypat
     assert [row["uid"] for row in kept.activities] == [
         row["uid"] for row in held.activities
     ]
+
+
+async def test_a_repair_notice_belongs_to_the_account_that_was_refused(hass, monkeypatch):
+    """The account is the entry, and two entries can follow the same baby.
+
+    A baby-only issue id would let the account that *can* read the baby delete
+    the notice standing for the account that cannot — the one actionable signal
+    the refused account has.
+    """
+
+    class DeniedForFirstAccountApi(FakeApi):
+        async def async_get_baby(self, session, baby_uid):
+            if session.user_id == "user-123":
+                raise BabyDaybookPermissionError("no", status=403, code="PERMISSION_DENIED")
+            return await super().async_get_baby(session, baby_uid)
+
+    await setup_entry(hass, monkeypatch, api_class=DeniedForFirstAccountApi)
+    refused = (DOMAIN, cannot_read_key(ADAM["uid"]))
+    assert refused in ir.async_get(hass).issues
+
+    # A second Baby Daybook account, following the same baby, reads it fine: its
+    # own poll must not clear the first account's notice.
+    monkeypatch.setattr(
+        "custom_components.baby_daybook.BabyDaybookApi", DeniedForFirstAccountApi
+    )
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        title="partner@example.com",
+        unique_id="user-456",
+        data={
+            CONF_REFRESH_TOKEN: "refresh-token",
+            CONF_USER_ID: "user-456",
+            CONF_BABIES: [ADAM["uid"]],
+        },
+    )
+    other.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(other.entry_id)
+    await hass.async_block_till_done()
+
+    assert other.runtime_data.coordinator.data.babies[ADAM["uid"]].name == "Adam"
+    assert refused in ir.async_get(hass).issues
+    assert (DOMAIN, cannot_read_key(ADAM["uid"], "user-456")) not in ir.async_get(hass).issues
+
+
+async def test_a_repair_notice_clears_when_the_baby_leaves_the_account(hass, monkeypatch):
+    """Membership removal bypasses the per-baby clear path: no poll visits it.
+
+    The notice has to be reconciled against what this poll serves, or a baby that
+    left the account keeps a repair report alive for ever.
+    """
+
+    class DeniedThenLeftApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+        left = False
+
+        async def async_get_baby(self, session, baby_uid):
+            if baby_uid == ADAM["uid"]:
+                raise BabyDaybookPermissionError("no", status=403, code="PERMISSION_DENIED")
+            return await super().async_get_baby(session, baby_uid)
+
+        async def async_list_baby_uids(self, session):
+            if self.left:
+                return [OREN["uid"]]
+            return await super().async_list_baby_uids(session)
+
+    entry = await setup_entry(
+        hass, monkeypatch, api_class=DeniedThenLeftApi, babies=[ADAM["uid"], OREN["uid"]]
+    )
+    assert (DOMAIN, cannot_read_key(ADAM["uid"])) in ir.async_get(hass).issues
+
+    DeniedThenLeftApi.left = True
+    await _refresh(entry, hass)
+
+    assert (DOMAIN, cannot_read_key(ADAM["uid"])) not in ir.async_get(hass).issues
+    assert (DOMAIN, cannot_read_key(OREN["uid"])) not in ir.async_get(hass).issues
+
+
+async def test_a_repair_notice_clears_when_the_selection_drops_the_baby(hass, monkeypatch):
+    """Deselecting a baby leaves no poll to clear its notice either."""
+
+    class DeniedForAdamApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+
+        async def async_get_baby(self, session, baby_uid):
+            if baby_uid == ADAM["uid"]:
+                raise BabyDaybookPermissionError("no", status=403, code="PERMISSION_DENIED")
+            return await super().async_get_baby(session, baby_uid)
+
+    entry = await setup_entry(
+        hass, monkeypatch, api_class=DeniedForAdamApi, babies=[ADAM["uid"], OREN["uid"]]
+    )
+    assert (DOMAIN, cannot_read_key(ADAM["uid"])) in ir.async_get(hass).issues
+
+    # The operator does what the notice advises and drops the baby from the
+    # options: the reload builds a coordinator that never visits him again.
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_BABIES: [OREN["uid"]]}
+    )
+    await hass.async_block_till_done()
+
+    assert (DOMAIN, cannot_read_key(ADAM["uid"])) not in ir.async_get(hass).issues
+    assert entry.runtime_data.coordinator.data.babies[OREN["uid"]].name == "Oren"
+
+
+async def test_a_failed_poll_never_clears_a_repair_notice(hass, monkeypatch):
+    """Reconciliation is for a poll that read the membership, not for one that
+    could not answer at all."""
+
+    class DeniedThenBrokenApi(FakeApi):
+        broken = False
+
+        async def async_get_baby(self, session, baby_uid):
+            raise BabyDaybookPermissionError("no", status=403, code="PERMISSION_DENIED")
+
+        async def async_list_baby_uids(self, session):
+            if self.broken:
+                raise BabyDaybookConnectionError("offline")
+            return await super().async_list_baby_uids(session)
+
+    entry = await setup_entry(hass, monkeypatch, api_class=DeniedThenBrokenApi)
+    key = (DOMAIN, cannot_read_key(ADAM["uid"]))
+    assert key in ir.async_get(hass).issues
+
+    DeniedThenBrokenApi.broken = True
+    await _refresh(entry, hass)
+
+    assert entry.runtime_data.coordinator.last_update_success is False
+    assert key in ir.async_get(hass).issues
+
+
+async def test_an_empty_listing_leaves_a_cursor_that_does_not_follow_the_clock(hass, monkeypatch):
+    """A listing that held nothing still has to bound the next read.
+
+    Reading ``now - 10 minutes`` on every poll instead would step over anything
+    written between two polls whenever a read fails for longer than the overlap.
+    """
+
+    class EmptyLogApi:
+        """A log with nothing in it yet, whose contents the test can add to."""
+
+        def __init__(self, *args, **kwargs):
+            self.changed_calls: list[tuple[str, datetime]] = []
+            self.rows: list[dict] = []
+
+        async def async_list_actions(self, session, baby_uid):
+            return [dict(row) for row in self.rows]
+
+        async def async_list_actions_changed_since(self, session, baby_uid, since, limit=None):
+            self.changed_calls.append((baby_uid, since))
+            return [dict(row) for row in self.rows if row["svt"] > since]
+
+    api = EmptyLogApi()
+    coordinator = BabyDaybookCoordinator(
+        hass,
+        api=api,
+        session=BabyDaybookSession("refresh-token", user_id="user-123"),
+        baby_uids=[ADAM["uid"]],
+    )
+    baby = BabyData(uid=ADAM["uid"])
+    listed_at = datetime(2026, 12, 28, 6, 0, tzinfo=UTC)
+    await coordinator._async_refresh_activities(baby, listed_at)
+
+    assert baby.last_svt is None
+    assert baby.log_listed_at == listed_at
+
+    # A row written a minute after the listing, and the next successful poll 20
+    # minutes later because the ones in between failed.
+    api.rows = [
+        {
+            "uid": "late1",
+            "type": "bottle",
+            "startMillis": millis(9, 0),
+            "svt": listed_at + timedelta(minutes=1),
+        }
+    ]
+    await coordinator._async_refresh_activities(baby, listed_at + timedelta(minutes=20))
+
+    assert api.changed_calls[-1][1] == listed_at - SVT_CURSOR_OVERLAP
+    assert [row["uid"] for row in baby.activities] == ["late1"]

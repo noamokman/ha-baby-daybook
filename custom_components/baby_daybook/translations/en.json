@@ -59,7 +59,7 @@
   "issues": {
     "cannot_read_baby": {
       "title": "Baby Daybook cannot read {baby}",
-      "description": "Home Assistant is signed in to this account but has no permission to read {baby}'s recorded events ({error}). That is a decision on the Baby Daybook side, so retrying does not change it: check in the app that this account is still invited to {baby} and may log for them, then reload the integration. If {baby} is no longer on the account, remove it from this integration's options instead."
+      "description": "Home Assistant is signed in to this account but has no permission to read {baby}'s recorded events ({error}). That is a decision on the Baby Daybook side, so retrying does not change it: check in the app that this account is still invited to {baby} and may log for them, then reload the integration. If {baby} is no longer on the account, drop it from this integration's options — and if that cannot be done (it is the only baby this integration follows, so the options cannot be left empty, or the account's babies cannot be listed while the denial lasts), remove the integration and add it again for the babies that are left."
     }
   },
   "entity": {
