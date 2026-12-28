@@ -318,7 +318,13 @@ class BabyDaybookApi:
             if err.status == 404:
                 return None
             raise
-        return decode_document(payload if isinstance(payload, dict) else None)
+        document = decode_document(payload) if isinstance(payload, dict) else None
+        if document is None:
+            # A 200 that is not a document is a failed read, not a missing one:
+            # `None` here means "gone from the account", which the coordinator
+            # commits as a confirmed drop of a child it is serving.
+            raise BabyDaybookApiError(f"{path}: the document response was not a document")
+        return document
 
     async def async_list_collection(
         self,

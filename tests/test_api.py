@@ -131,3 +131,19 @@ async def test_a_query_that_cannot_be_read_is_not_an_empty_result(monkeypatch):
 
     with pytest.raises(BabyDaybookApiError):
         await api.async_run_query(_Session(), "babyData/babyUid_adam0001", {})
+
+
+async def test_a_document_that_cannot_be_read_is_not_a_missing_document(monkeypatch):
+    """A body that is not a document must not read as "gone from the account"."""
+    api = _answering_api(monkeypatch, ["not a document"])
+
+    with pytest.raises(BabyDaybookApiError):
+        await api.async_get_document(_Session(), "babyData/babyUid_adam0001")
+
+
+async def test_a_document_without_a_name_is_not_a_missing_document(monkeypatch):
+    """The same for an object that carries no document in it."""
+    api = _answering_api(monkeypatch, [{"error": "shaped like something else"}])
+
+    with pytest.raises(BabyDaybookApiError):
+        await api.async_get_document(_Session(), "babyData/babyUid_adam0001")
