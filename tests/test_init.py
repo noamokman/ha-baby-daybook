@@ -1913,3 +1913,43 @@ async def test_a_bulk_rewrite_is_read_once_and_never_again(hass, monkeypatch):
     assert api.changed_positions[1] is not None
     coordinator = entry.runtime_data.coordinator
     assert len(coordinator.data.babies[ADAM["uid"]].activities) == len(ACTIVITIES) + 320
+
+
+async def test_removing_an_entry_clears_its_own_repair_notices(hass, monkeypatch):
+    """The notice's own advice is to remove the entry, so removal must clear it.
+
+    Nothing else can: another account's polls leave these notices alone by design,
+    and an entry that never finished setting up has no coordinator left to
+    reconcile it. The partner's notice, for the same baby, must survive.
+    """
+
+    class DeniedApi(FakeApi):
+        async def async_get_baby(self, session, baby_uid):
+            raise BabyDaybookPermissionError("no", status=403, code="PERMISSION_DENIED")
+
+    first = await setup_entry(hass, monkeypatch, api_class=DeniedApi)
+    mine = (DOMAIN, cannot_read_key(ADAM["uid"]))
+    assert mine in ir.async_get(hass).issues
+
+    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", DeniedApi)
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        title="partner@example.com",
+        unique_id="user-456",
+        data={
+            CONF_REFRESH_TOKEN: "refresh-token",
+            CONF_USER_ID: "user-456",
+            CONF_BABIES: [ADAM["uid"]],
+        },
+    )
+    other.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(other.entry_id)
+    await hass.async_block_till_done()
+    theirs = (DOMAIN, cannot_read_key(ADAM["uid"], "user-456"))
+    assert theirs in ir.async_get(hass).issues
+
+    await hass.config_entries.async_remove(first.entry_id)
+    await hass.async_block_till_done()
+
+    assert mine not in ir.async_get(hass).issues
+    assert theirs in ir.async_get(hass).issues

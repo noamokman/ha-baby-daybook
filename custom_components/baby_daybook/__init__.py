@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_component import DATA_INSTANCES
 
@@ -27,7 +28,10 @@ from .const import (
     DEFAULT_POLL_INTERVAL,
     DOMAIN,
 )
-from .coordinator import BabyDaybookCoordinator
+from .coordinator import (
+    BabyDaybookCoordinator,
+    cannot_read_issue_prefix,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -185,6 +189,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
 async def async_unload_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> None:
+    """Clear this account's repair notices when its entry is removed.
+
+    The notice names a baby the account cannot read and its own advice is to
+    remove the entry when the baby cannot be deselected — so removal has to be
+    able to clear it. Nothing else will: another account's polls leave these
+    notices alone by design, and a notice created by an entry that never finished
+    setting up has no coordinator to reconcile it.
+    """
+    prefix = cannot_read_issue_prefix(str(entry.data.get(CONF_USER_ID, "")))
+    for domain, issue_id in list(ir.async_get(hass).issues):
+        if domain == DOMAIN and issue_id.startswith(prefix):
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> None:

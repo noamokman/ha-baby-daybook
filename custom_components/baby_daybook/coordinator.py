@@ -98,6 +98,26 @@ class BabyDaybookData:
         return self.babies.get(uid)
 
 
+def cannot_read_issue_prefix(user_id: str) -> str:
+    """The part of a repair notice's id that says which account's notice it is."""
+    return f"cannot_read_baby_{user_id}_"
+
+
+def cannot_read_issue_id(user_id: str, baby_uid: str) -> str:
+    """One notice per account AND baby.
+
+    The config flow's unique id is the account (``session.user_id``), so two
+    entries can follow the same baby. A baby-only key would let one account's
+    successful poll delete the notice standing for the other account's denial,
+    which is the only actionable signal that account has.
+
+    It is a module function rather than a method because removal needs it too:
+    when an entry goes away there is no coordinator left to ask, and the notice
+    still has to be found.
+    """
+    return f"{cannot_read_issue_prefix(user_id)}{baby_uid}"
+
+
 def _deleted(row: Mapping[str, Any]) -> bool:
     """The app soft-deletes: the row stays in the collection, marked deleted.
 
@@ -343,18 +363,11 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         return _BabyOutcome(baby=self._summarize(baby, now, tz))
 
     def _cannot_read_issue_id(self, uid: str) -> str:
-        """One notice per account AND baby.
-
-        The config flow's unique id is the account (``session.user_id``), so two
-        entries can follow the same baby. A baby-only key would let one account's
-        successful poll delete the notice standing for the other account's
-        denial, which is the only actionable signal that account has.
-        """
-        return f"{self._cannot_read_prefix()}{uid}"
+        return cannot_read_issue_id(self.session.user_id, uid)
 
     def _cannot_read_prefix(self) -> str:
         """The part of the id that says which account's notices these are."""
-        return f"cannot_read_baby_{self.session.user_id}_"
+        return cannot_read_issue_prefix(self.session.user_id)
 
     def _report_cannot_read(self, uid: str, baby: BabyData, err: BabyDaybookError) -> None:
         """Make a baby that cannot be read visible instead of silently absent.
