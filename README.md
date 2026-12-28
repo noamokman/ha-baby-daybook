@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="custom_components/baby_daybook/brand/icon.png" alt="Baby Daybook" width="128">
+</p>
+
 # Baby Daybook for Home Assistant
 
 An unofficial Home Assistant integration for [Baby Daybook](https://babydaybook.app)
