@@ -1,0 +1,513 @@
+"""Async client for the Baby Daybook app's Firebase backend.
+
+There is no official API. This talks to the same public endpoints the Android
+app itself uses:
+
+* Identity Toolkit for email/password sign-in and token refresh (with the
+  ``X-Android-Package`` / ``X-Android-Cert`` headers — the API key refuses
+  unidentified clients, and the failure looks like a plain 401/403);
+* the Firestore REST API for reads, using ``documents:runQuery`` so polling only
+  fetches rows newer than what we already have.
+
+Only ``aiohttp`` (already a Home Assistant dependency) is used, and the client
+never logs tokens, emails, or payload bodies.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable, Mapping
+from typing import Any
+from urllib.parse import quote
+
+import aiohttp
+
+from .const import (
+    ANDROID_CERTIFICATE_SHA1,
+    ANDROID_PACKAGE_NAME,
+    COLLECTION_ACTIVITIES,
+    COLLECTION_GROWTH,
+    FIREBASE_API_KEY,
+    FIRESTORE_URL,
+    IDENTITY_TOOLKIT_URL,
+    QUERY_PAGE_SIZE,
+    SECURE_TOKEN_URL,
+)
+from .firestore import decode_baby, decode_document, field_filter_query
+
+_LOGGER = logging.getLogger(__name__)
+
+TIMEOUT = aiohttp.ClientTimeout(total=30)
+# The Firebase refresh token is valid for a long time; the ID token is not.
+_TOKEN_EXPIRY_SLACK = 60
+
+
+class BabyDaybookError(Exception):
+    """Base error for the integration."""
+
+
+class BabyDaybookAuthError(BabyDaybookError):
+    """Authentication failed (dead credentials, revoked session)."""
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class BabyDaybookApiError(BabyDaybookError):
+    """The Firebase backend answered with an error."""
+
+    def __init__(self, message: str, *, status: int | None = None, code: str | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+class BabyDaybookPermissionError(BabyDaybookApiError):
+    """The account is not allowed to read that document any more.
+
+    A decision, not a hiccup: retrying it changes nothing, so the coordinator
+    drops the baby instead of serving a cache the app refuses to confirm. Kept a
+    subclass of ``BabyDaybookApiError`` so the sign-in paths, which read a 403 as
+    "these credentials are wrong", keep working unchanged.
+    """
+
+
+class BabyDaybookConnectionError(BabyDaybookError):
+    """The backend could not be reached."""
+
+
+def _android_headers(extra: Mapping[str, str] | None = None) -> dict[str, str]:
+    headers = {"X-Android-Package": ANDROID_PACKAGE_NAME, "X-Android-Cert": ANDROID_CERTIFICATE_SHA1}
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+def baby_document_id(baby_uid: str) -> str:
+    """The app prefixes baby uids with ``babyUid_`` inside Firestore."""
+    return baby_uid if baby_uid.startswith("babyUid_") else f"babyUid_{baby_uid}"
+
+
+def baby_profile(document_id: str, data: Mapping[str, Any]) -> dict[str, Any]:
+    """A Firestore baby document -> the integration's baby profile dict."""
+    profile = decode_baby(dict(data))
+    if not profile.get("uid"):
+        profile["uid"] = document_id.removeprefix("babyUid_")
+    return profile
+
+
+def _encode_path(path: str) -> str:
+    return "/".join(quote(segment, safe="") for segment in path.split("/") if segment)
+
+
+class BabyDaybookSession:
+    """Holds the ID/refresh token pair and keeps the ID token fresh."""
+
+    def __init__(self, refresh_token: str, *, user_id: str = "") -> None:
+        self.refresh_token = refresh_token
+        self.user_id = user_id
+        self.id_token = ""
+        self.expires_at = 0.0
+
+    @classmethod
+    def from_sign_in(cls, payload: Mapping[str, Any]) -> BabyDaybookSession:
+        session = cls(str(payload["refreshToken"]), user_id=str(payload.get("localId", "")))
+        session.id_token = str(payload["idToken"])
+        session.expires_at = time.time() + int(payload.get("expiresIn", 3600))
+        return session
+
+    @property
+    def needs_refresh(self) -> bool:
+        return not self.id_token or time.time() >= self.expires_at - _TOKEN_EXPIRY_SLACK
+
+
+class BabyDaybookApi:
+    """Minimal Async client for the endpoints this integration needs."""
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        api_key: str = FIREBASE_API_KEY,
+        on_token_refreshed: Callable[[BabyDaybookSession], None] | None = None,
+    ) -> None:
+        self._session = session
+        self._api_key = api_key
+        self._token_lock = asyncio.Lock()
+        self._on_token_refreshed = on_token_refreshed
+
+    # ------------------------------------------------------------------
+    # low level plumbing
+    # ------------------------------------------------------------------
+    async def _request_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json_body: Any = None,
+        data: Any = None,
+        params: Mapping[str, Any] | None = None,
+    ) -> Any:
+        try:
+            async with self._session.request(
+                method,
+                url,
+                headers=dict(headers) if headers else None,
+                json=json_body,
+                data=data,
+                params=dict(params) if params else None,
+                timeout=TIMEOUT,
+            ) as response:
+                text = await response.text()
+        except (TimeoutError, aiohttp.ClientError) as err:
+            raise BabyDaybookConnectionError(f"Cannot reach the Baby Daybook backend: {err}") from err
+
+        payload: Any = None
+        if text:
+            try:
+                import json
+
+                payload = json.loads(text)
+            except ValueError:
+                payload = text
+
+        if response.status >= 400:
+            error = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(error, str):
+                message = error
+            elif isinstance(error, dict):
+                message = str(error.get("message") or error)
+            elif isinstance(payload, dict):
+                message = str(payload.get("message") or response.reason)
+            else:
+                message = str(response.reason)
+            code = None
+            if isinstance(error, dict):
+                code = error.get("status") or error.get("code")
+            raise BabyDaybookApiError(
+                f"Baby Daybook request failed ({response.status}): {message}",
+                status=response.status,
+                code=str(code) if code else None,
+            )
+        return payload
+
+    # ------------------------------------------------------------------
+    # auth
+    # ------------------------------------------------------------------
+    async def async_sign_in(self, email: str, password: str) -> BabyDaybookSession:
+        """Sign in with the account's email/password (only used by the config flow)."""
+        payload = await self._identity(
+            "accounts:signInWithPassword",
+            {"email": email, "password": password, "returnSecureToken": True},
+        )
+        return BabyDaybookSession.from_sign_in(payload)
+
+    async def _identity(self, endpoint: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            payload = await self._request_json(
+                "POST",
+                f"{IDENTITY_TOOLKIT_URL}/{endpoint}",
+                headers=_android_headers({"content-type": "application/json"}),
+                json_body=dict(body),
+                params={"key": self._api_key},
+            )
+        except BabyDaybookApiError as err:
+            if err.status in (400, 401, 403):
+                raise BabyDaybookAuthError(
+                    _auth_message(err), code=str(err.status)
+                ) from err
+            raise
+        if not isinstance(payload, dict):
+            raise BabyDaybookAuthError("Unexpected sign-in response from Baby Daybook")
+        return payload
+
+    async def async_refresh(self, session: BabyDaybookSession) -> None:
+        """Exchange the refresh token for a new ID token."""
+        try:
+            payload = await self._request_json(
+                "POST",
+                SECURE_TOKEN_URL,
+                headers=_android_headers({"content-type": "application/x-www-form-urlencoded"}),
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": session.refresh_token,
+                },
+                params={"key": self._api_key},
+            )
+        except BabyDaybookApiError as err:
+            if err.status in (400, 401, 403):
+                raise BabyDaybookAuthError(
+                    "The stored Baby Daybook session has expired; sign in again",
+                    code=str(err.status),
+                ) from err
+            raise
+        if not isinstance(payload, dict) or "id_token" not in payload:
+            raise BabyDaybookAuthError("Unexpected token refresh response from Baby Daybook")
+        session.id_token = str(payload["id_token"])
+        session.refresh_token = str(payload.get("refresh_token") or session.refresh_token)
+        session.user_id = str(payload.get("user_id") or session.user_id)
+        session.expires_at = time.time() + int(payload.get("expires_in", 3600))
+        if self._on_token_refreshed is not None:
+            self._on_token_refreshed(session)
+
+    async def async_ensure_token(self, session: BabyDaybookSession) -> str:
+        """Return a valid ID token, refreshing it when needed (single-flight)."""
+        if not session.needs_refresh:
+            return session.id_token
+        async with self._token_lock:
+            if session.needs_refresh:
+                await self.async_refresh(session)
+        return session.id_token
+
+    async def _auth_headers(self, session: BabyDaybookSession) -> dict[str, str]:
+        token = await self.async_ensure_token(session)
+        return {"Authorization": f"Bearer {token}", "content-type": "application/json"}
+
+    # ------------------------------------------------------------------
+    # Firestore reads
+    # ------------------------------------------------------------------
+    def _document_url(self, path: str) -> str:
+        return f"{FIRESTORE_URL}/{_encode_path(path)}"
+
+    def _collection_url(self, path: str) -> str:
+        return f"{FIRESTORE_URL}/{_encode_path(path)}"
+
+    async def _firestore_request(
+        self,
+        session: BabyDaybookSession,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json_body: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """One Firestore call, with the rejections every read shape shares.
+
+        A document read, a collection listing and a query all carry the same
+        bearer token, so a 401 means the same thing for each of them: Home
+        Assistant has to reauthenticate. Only the document read used to say so,
+        which let a 401 from a listing or a query look like a per-baby hiccup and
+        quietly fall back to cached data.
+        """
+        try:
+            return await self._request_json(
+                method,
+                url,
+                headers=await self._auth_headers(session),
+                params=params,
+                json_body=json_body,
+            )
+        except BabyDaybookApiError as err:
+            if err.status == 401:
+                raise BabyDaybookAuthError("Firestore rejected the token", code="401") from err
+            if err.status == 403 and _is_denial_code(err.code):
+                # A denial is a decision, not a hiccup: retrying it changes
+                # nothing, so it is reported as its own kind of failure.
+                raise BabyDaybookPermissionError(
+                    str(err), status=403, code=err.code
+                ) from err
+            raise
+
+    async def async_get_document(self, session: BabyDaybookSession, path: str) -> dict[str, Any] | None:
+        try:
+            payload = await self._firestore_request(session, "GET", self._document_url(path))
+        except BabyDaybookApiError as err:
+            if err.status == 404:
+                return None
+            raise
+        document = decode_document(payload) if isinstance(payload, dict) else None
+        if document is None:
+            # A 200 that is not a document is a failed read, not a missing one:
+            # `None` here means "gone from the account", which the coordinator
+            # commits as a confirmed drop of a child it is serving.
+            raise BabyDaybookApiError(f"{path}: the document response was not a document")
+        return document
+
+    async def async_list_collection(
+        self,
+        session: BabyDaybookSession,
+        path: str,
+        *,
+        page_size: int = QUERY_PAGE_SIZE,
+    ) -> list[dict[str, Any]]:
+        """List a collection, following page tokens."""
+        documents: list[dict[str, Any]] = []
+        page_token: str | None = None
+        while True:
+            params: dict[str, Any] = {"pageSize": page_size}
+            if page_token:
+                params["pageToken"] = page_token
+            payload = await self._firestore_request(
+                session, "GET", self._collection_url(path), params=params
+            )
+            if not isinstance(payload, dict):
+                # A page that cannot be read is not an empty page. Returning what
+                # was accumulated would look like a complete listing, and the
+                # caller reads an omission from a complete listing as a removal.
+                raise BabyDaybookApiError(f"{path}: the listing response was not a page")
+            for document in payload.get("documents", []) or []:
+                decoded = decode_document(document)
+                if decoded is not None:
+                    documents.append(decoded)
+            page_token = payload.get("nextPageToken")
+            if not page_token:
+                break
+        return documents
+
+    async def async_run_query(
+        self, session: BabyDaybookSession, parent_path: str, structured_query: Mapping[str, Any]
+    ) -> list[dict[str, Any]]:
+        """Run a ``documents:runQuery`` against a document parent path."""
+        payload = await self._firestore_request(
+            session,
+            "POST",
+            f"{self._collection_url(parent_path)}:runQuery",
+            json_body=dict(structured_query),
+        )
+        if not isinstance(payload, list):
+            # An unreadable query is not an empty answer either: the caller reads
+            # an empty result as "nothing in this range is left", which is how a
+            # malformed response would delete a baby's held activities.
+            raise BabyDaybookApiError(f"{parent_path}: the query response was not a result set")
+        documents: list[dict[str, Any]] = []
+        for row in payload:
+            if not isinstance(row, dict) or "document" not in row:
+                continue
+            decoded = decode_document(row["document"])
+            if decoded is not None:
+                documents.append(decoded)
+        return documents
+
+    # ------------------------------------------------------------------
+    # domain helpers
+    # ------------------------------------------------------------------
+    async def async_get_baby(self, session: BabyDaybookSession, baby_uid: str) -> dict[str, Any] | None:
+        """One baby's profile, or None when it is gone from the account."""
+        document = await self.async_get_document(session, f"babyData/{baby_document_id(baby_uid)}")
+        if document is None:
+            return None
+        data = document.get("data") or {}
+        if _truthy(data.get("deleted")):
+            return None
+        return baby_profile(document["id"], data)
+
+    async def async_list_baby_uids(self, session: BabyDaybookSession) -> list[str]:
+        """The uids of every baby this account created or accepted an invite for.
+
+        Membership only: no profile is read here, so the caller decides which
+        profiles a poll actually needs.
+        """
+        created, accepted = await asyncio.gather(
+            self.async_list_collection(session, f"userData/{session.user_id}/createdBabies"),
+            self.async_list_collection(session, f"userData/{session.user_id}/acceptedInvites"),
+        )
+        uids: list[str] = []
+        for document in [*created, *accepted]:
+            data = document.get("data") or {}
+            if _truthy(data.get("deleted")):
+                continue
+            uid = data.get("babyUid") or document.get("id")
+            if uid and uid not in uids:
+                uids.append(uid)
+        return uids
+
+    async def async_list_babies(self, session: BabyDaybookSession) -> list[dict[str, Any]]:
+        """Every baby this account created or accepted an invite for."""
+        uids = await self.async_list_baby_uids(session)
+        babies = await asyncio.gather(*(self.async_get_baby(session, uid) for uid in uids))
+        return [profile for profile in babies if profile is not None]
+
+    async def async_list_activities_since(
+        self,
+        session: BabyDaybookSession,
+        baby_uid: str,
+        since_millis: int,
+        *,
+        limit: int = QUERY_PAGE_SIZE,
+    ) -> list[dict[str, Any]]:
+        """Activities that started after ``since_millis``, newest first."""
+        parent = f"babyData/{baby_document_id(baby_uid)}"
+        query = field_filter_query(
+            COLLECTION_ACTIVITIES,
+            "startMillis",
+            "GREATER_THAN",
+            since_millis,
+            order_by="startMillis",
+            direction="DESCENDING",
+            limit=limit,
+        )
+        rows = await self.async_run_query(session, parent, query)
+        return [row["data"] for row in rows]
+
+    async def async_list_growth(self, session: BabyDaybookSession, baby_uid: str) -> list[dict[str, Any]]:
+        """Growth measurements, newest first.
+
+        Growth is a small collection, so this is a plain listing rather than a
+        query: an ``orderBy dateMillis`` filter would need a composite index the
+        app never created.
+        """
+        parent = f"babyData/{baby_document_id(baby_uid)}"
+        documents = await self.async_list_collection(session, f"{parent}/{COLLECTION_GROWTH}")
+        rows = [document["data"] for document in documents]
+        rows.sort(key=lambda row: row.get("dateMillis") or 0, reverse=True)
+        return rows
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes"}
+    return False
+
+
+# A denial and a throttle can both arrive as 403: Firestore says
+# ``PERMISSION_DENIED``/``FORBIDDEN`` for the first and ``rateLimitExceeded`` /
+# ``quotaExceeded`` for the second. Only the first is final.
+_DENIAL_CODES = {"PERMISSIONDENIED", "FORBIDDEN", "UNAUTHENTICATED"}
+
+
+def _is_denial_code(code: Any) -> bool:
+    if not code:
+        return False
+    return str(code).upper().replace("_", "").replace("-", "") in _DENIAL_CODES
+
+
+def _auth_message(err: BabyDaybookApiError) -> str:
+    text = str(err).upper()
+    if "EMAIL_NOT_FOUND" in text:
+        return "No Baby Daybook account exists for that email address"
+    if "INVALID_PASSWORD" in text or "INVALID_LOGIN_CREDENTIALS" in text:
+        return "Incorrect email or password"
+    if "TOO_MANY_ATTEMPTS_TRY_LATER" in text:
+        return "Too many sign-in attempts; try again later"
+    if "USER_DISABLED" in text:
+        return "This Baby Daybook account has been disabled"
+    return str(err)
+
+
+def account_email_redacted(email: str) -> str:
+    """``noam@example.com`` -> ``n***@example.com`` (for diagnostics)."""
+    if "@" not in email:
+        return "***"
+    local, _, domain = email.partition("@")
+    head = local[:1] if local else ""
+    return f"{head}***@{domain}"
+
+
+__all__ = [
+    "BabyDaybookApi",
+    "BabyDaybookApiError",
+    "BabyDaybookAuthError",
+    "BabyDaybookConnectionError",
+    "BabyDaybookError",
+    "BabyDaybookPermissionError",
+    "BabyDaybookSession",
+    "account_email_redacted",
+    "baby_document_id",
+]

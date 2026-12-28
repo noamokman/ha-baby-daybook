@@ -1,0 +1,137 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Baby Daybook account",
+        "description": "Sign in with the same email and password you use in the Baby Daybook app. Only a refresh token is stored — never your password.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      },
+      "babies": {
+        "title": "Choose babies",
+        "description": "This account has more than one baby. Pick the ones to add to Home Assistant, or turn on \"Follow every baby\" to include every baby on the account — including ones added later. An empty list on its own adds nothing.",
+        "data": {
+          "all_babies": "Follow every baby",
+          "babies": "Babies"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in again",
+        "description": "The stored Baby Daybook session for {email} is no longer valid. Enter the password to reconnect. Your password is not stored.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Incorrect email or password.",
+      "cannot_connect": "Could not reach the Baby Daybook service. Try again.",
+      "no_babies": "This account has no babies in Baby Daybook yet.",
+      "unknown": "Unexpected error.",
+      "select_at_least_one": "Pick at least one baby, or turn on \"Follow every baby\"."
+    },
+    "abort": {
+      "already_configured": "This Baby Daybook account is already set up.",
+      "reauth_successful": "Signed in again.",
+      "wrong_account": "Those credentials belong to a different Baby Daybook account than the one this integration is set up for."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Baby Daybook options",
+        "description": "Sleep prediction works for ages {min_age}-{max_age} months, matching the app's own schedules. Override the nap count only if the app's setting looks wrong. \"Follow every baby\" includes babies the account gains later.",
+        "data": {
+          "poll_interval": "Poll interval (seconds)",
+          "nap_count": "Nap count override",
+          "all_babies": "Follow every baby",
+          "babies": "Babies to expose"
+        }
+      }
+    },
+    "error": {
+      "select_at_least_one": "Pick at least one baby, or turn on \"Follow every baby\"."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "sleeping_now": {
+        "name": "Sleeping now"
+      }
+    },
+    "sensor": {
+      "last_sleep_started": {
+        "name": "Last sleep started"
+      },
+      "last_sleep_duration": {
+        "name": "Last sleep duration"
+      },
+      "sleep_today": {
+        "name": "Sleep today"
+      },
+      "naps_today": {
+        "name": "Naps today"
+      },
+      "next_nap_starts": {
+        "name": "Next nap starts"
+      },
+      "next_nap_wake_up": {
+        "name": "Next nap wake up"
+      },
+      "predicted_bedtime": {
+        "name": "Predicted bedtime"
+      },
+      "predicted_morning_wake_up": {
+        "name": "Predicted morning wake up"
+      },
+      "age_months": {
+        "name": "Age in months"
+      },
+      "age_days": {
+        "name": "Age in days"
+      },
+      "last_feeding": {
+        "name": "Last feeding"
+      },
+      "feeds_today": {
+        "name": "Feeds today"
+      },
+      "bottle_volume_today": {
+        "name": "Bottle volume today"
+      },
+      "last_diaper": {
+        "name": "Last diaper"
+      },
+      "diapers_today_wet": {
+        "name": "Wet diapers today"
+      },
+      "diapers_today_dirty": {
+        "name": "Dirty diapers today"
+      },
+      "last_temperature": {
+        "name": "Last temperature"
+      },
+      "last_medication": {
+        "name": "Last medication"
+      },
+      "weight": {
+        "name": "Weight"
+      },
+      "height": {
+        "name": "Height"
+      },
+      "head_circumference": {
+        "name": "Head circumference"
+      },
+      "teeth_erupted": {
+        "name": "Teeth erupted"
+      },
+      "last_daily_note": {
+        "name": "Last daily note"
+      }
+    }
+  }
+}

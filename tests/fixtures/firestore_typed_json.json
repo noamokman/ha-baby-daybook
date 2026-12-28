@@ -1,0 +1,56 @@
+{
+  "description": "Typed-JSON shapes exactly as the Firestore REST API returns them, captured from the app's own document layout. Used by tests/test_firestore.py.",
+  "baby_document": {
+    "name": "projects/baby-daybook-app/databases/(default)/documents/babyData/babyUid_adam0001",
+    "fields": {
+      "uid": { "stringValue": "adam0001" },
+      "name": { "stringValue": "Adam" },
+      "birthdayMillis": { "integerValue": "1754262000000" },
+      "expectedBirthdayMillis": { "integerValue": "0" },
+      "isPremature": { "integerValue": "0" },
+      "convertUnits": { "integerValue": "0" },
+      "gender": { "stringValue": "male" },
+      "sleepPredictionNapCount": { "integerValue": "1" },
+      "sleepPredictionEnabled": { "integerValue": "1" },
+      "deleted": { "booleanValue": false },
+      "weight": { "doubleValue": 8.5 },
+      "settings": {
+        "mapValue": {
+          "fields": {
+            "unitSystem": { "stringValue": "metric" },
+            "alarmsEnabled": { "booleanValue": true }
+          }
+        }
+      },
+      "tags": {
+        "arrayValue": {
+          "values": [{ "stringValue": "premature" }, { "stringValue": "twins" }]
+        }
+      },
+      "createdAt": { "timestampValue": "2025-08-04T10:15:30Z" },
+      "note": { "nullValue": null },
+      "bigNumber": { "integerValue": "9007199254740993" }
+    },
+    "createTime": "2025-08-04T10:15:30.123456Z",
+    "updateTime": "2026-12-26T10:00:00.987654Z"
+  },
+  "activity_document": {
+    "name": "projects/baby-daybook-app/databases/(default)/documents/babyData/babyUid_adam0001/activities/act0001",
+    "fields": {
+      "uid": { "stringValue": "act0001" },
+      "type": { "stringValue": "sleeping" },
+      "startMillis": { "integerValue": "1798282800000" },
+      "duration": { "integerValue": "0" },
+      "pauseMillis": { "integerValue": "0" },
+      "inProgress": { "integerValue": "1" },
+      "endMillis": { "integerValue": "0" },
+      "amount": { "integerValue": "0" },
+      "notes": { "stringValue": "" },
+      "deleted": { "integerValue": "0" }
+    }
+  },
+  "run_query_response": [
+    { "document": { "name": "projects/baby-daybook-app/databases/(default)/documents/babyData/babyUid_adam0001/activities/a1", "fields": { "uid": { "stringValue": "a1" }, "type": { "stringValue": "bottle" }, "startMillis": { "integerValue": "1798100000000" }, "amount": { "doubleValue": 120 }, "amountUnit": { "stringValue": "ml" }, "deleted": { "booleanValue": false } } } },
+    { "readTime": "2026-12-26T10:00:00Z" }
+  ]
+}

@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install ruff==0.14.6
+      - run: ruff check .
+
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # The prediction port is time-zone sensitive; the app is used in Israel.
+      TZ: Asia/Jerusalem
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -r requirements_test.txt
+      - run: python -m pytest -q
+
+  golden:
+    # The golden expectation file must match the case list and be reproducible.
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Jerusalem
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Regenerate the SDK golden data
+        run: |
+          cd tools/golden
+          npm install
+          node generate-golden.mjs
+      - name: The committed golden file must be current
+        run: git diff --exit-code tests/golden/expected.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements_test.txt
+      - run: python -m pytest tests/test_sleep_prediction.py -q

@@ -1,0 +1,12 @@
+{
+  "name": "ha-baby-daybook-golden",
+  "private": true,
+  "type": "module",
+  "description": "Dev-only tool: regenerates tests/golden/expected.json from the unofficial @kamilio/baby-daybook-sdk. Never shipped, never a runtime dependency of the integration.",
+  "scripts": {
+    "generate": "TZ=Asia/Jerusalem node generate-golden.mjs"
+  },
+  "dependencies": {
+    "@kamilio/baby-daybook-sdk": "0.1.28"
+  }
+}

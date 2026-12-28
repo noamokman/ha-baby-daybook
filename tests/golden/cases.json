@@ -1,0 +1,479 @@
+[
+  {
+    "name": "adam-no-recorded-naps",
+    "birthdayLocal": "2025-08-04T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-12-26T12:30:00",
+    "nowLocal": "2026-12-26T12:30:00",
+    "activities": []
+  },
+  {
+    "name": "adam-recorded-1220-1410",
+    "birthdayLocal": "2025-08-04T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-12-26T12:30:00",
+    "nowLocal": "2026-12-26T12:30:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-12-26T12:20:00",
+        "endLocal": "2026-12-26T14:10:00",
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  },
+  {
+    "name": "adam-recorded-1140-1325",
+    "birthdayLocal": "2025-08-04T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-12-26T12:30:00",
+    "nowLocal": "2026-12-26T12:30:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-12-26T11:40:00",
+        "endLocal": "2026-12-26T13:25:00",
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  },
+  {
+    "name": "adam-in-progress-1205",
+    "birthdayLocal": "2025-08-04T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-12-26T12:30:00",
+    "nowLocal": "2026-12-26T12:30:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-12-26T12:05:00",
+        "endLocal": null,
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  },
+  {
+    "name": "age2-nap4-none",
+    "birthdayLocal": "2026-04-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 4,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age2-nap5-none",
+    "birthdayLocal": "2026-04-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 5,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age2-nap6-none",
+    "birthdayLocal": "2026-04-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 6,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age2-nap1-nearest",
+    "birthdayLocal": "2026-04-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age4-nap3-none",
+    "birthdayLocal": "2026-02-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 3,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age5-nap4-none",
+    "birthdayLocal": "2026-01-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 4,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age7-nap2-none",
+    "birthdayLocal": "2025-11-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 2,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age7-nap3-none",
+    "birthdayLocal": "2025-11-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 3,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age7-nap3-in-progress-second",
+    "birthdayLocal": "2025-11-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 3,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-06-15T09:20:00",
+        "endLocal": "2026-06-15T10:40:00",
+        "deleted": false,
+        "inProgress": false
+      },
+      {
+        "type": "sleeping",
+        "startLocal": "2026-06-15T12:01:00",
+        "endLocal": null,
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  },
+  {
+    "name": "age12-nap2-none",
+    "birthdayLocal": "2025-06-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 2,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age12-nap2-both-recorded",
+    "birthdayLocal": "2025-06-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 2,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-06-15T09:05:00",
+        "endLocal": "2026-06-15T10:35:00",
+        "deleted": false,
+        "inProgress": false
+      },
+      {
+        "type": "sleeping",
+        "startLocal": "2026-06-15T12:50:00",
+        "endLocal": "2026-06-15T14:11:00",
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  },
+  {
+    "name": "age12-nap2-first-recorded",
+    "birthdayLocal": "2025-06-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 2,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-06-15T09:05:00",
+        "endLocal": "2026-06-15T10:35:00",
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  },
+  {
+    "name": "age16-nap1-none",
+    "birthdayLocal": "2025-02-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age16-nap2-none",
+    "birthdayLocal": "2025-02-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 2,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age18-nap1-none",
+    "birthdayLocal": "2024-12-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age23-nap1-none",
+    "birthdayLocal": "2024-07-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age23-nap1-early-recorded",
+    "birthdayLocal": "2024-07-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-06-15T11:03:00",
+        "endLocal": "2026-06-15T12:14:00",
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  },
+  {
+    "name": "age24-nap1-none",
+    "birthdayLocal": "2024-06-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age30-nap1-none",
+    "birthdayLocal": "2023-12-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age30-nap0-none",
+    "birthdayLocal": "2023-12-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 0,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age36-nap0-none",
+    "birthdayLocal": "2023-06-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 0,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age36-nap1-none",
+    "birthdayLocal": "2023-06-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age48-nap1-none",
+    "birthdayLocal": "2022-06-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "age59-nap0-none",
+    "birthdayLocal": "2021-07-15T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 0,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "adam-deleted-and-yesterday",
+    "birthdayLocal": "2025-08-04T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-12-26T12:30:00",
+    "nowLocal": "2026-12-26T12:30:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-12-26T11:00:00",
+        "endLocal": "2026-12-26T12:00:00",
+        "deleted": true,
+        "inProgress": false
+      },
+      {
+        "type": "sleeping",
+        "startLocal": "2026-12-25T12:00:00",
+        "endLocal": "2026-12-25T14:00:00",
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  },
+  {
+    "name": "adam-future-start-ignored",
+    "birthdayLocal": "2025-08-04T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-12-26T12:30:00",
+    "nowLocal": "2026-12-26T11:00:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-12-26T12:20:00",
+        "endLocal": "2026-12-26T14:10:00",
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  },
+  {
+    "name": "adam-nap-after-sample-bedtime-ignored",
+    "birthdayLocal": "2025-08-04T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-12-26T12:30:00",
+    "nowLocal": "2026-12-26T12:30:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-12-26T19:30:00",
+        "endLocal": "2026-12-26T20:30:00",
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  },
+  {
+    "name": "premature-uses-expected-birthday",
+    "birthdayLocal": "2025-04-15T00:00:00",
+    "isPremature": true,
+    "expectedBirthdayLocal": "2025-06-15T00:00:00",
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-06-15T12:00:00",
+    "nowLocal": "2026-06-15T12:00:00",
+    "activities": []
+  },
+  {
+    "name": "dst-spring-forward",
+    "birthdayLocal": "2024-11-27T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-03-27T12:30:00",
+    "nowLocal": "2026-03-27T12:30:00",
+    "activities": []
+  },
+  {
+    "name": "dst-spring-forward-recorded",
+    "birthdayLocal": "2024-11-27T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-03-27T12:30:00",
+    "nowLocal": "2026-03-27T12:30:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-03-27T12:20:00",
+        "endLocal": "2026-03-27T14:10:00",
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  },
+  {
+    "name": "dst-fall-back",
+    "birthdayLocal": "2025-06-25T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-10-25T12:30:00",
+    "nowLocal": "2026-10-25T12:30:00",
+    "activities": []
+  },
+  {
+    "name": "dst-fall-back-in-progress",
+    "birthdayLocal": "2025-06-25T00:00:00",
+    "isPremature": false,
+    "expectedBirthdayLocal": null,
+    "sleepPredictionNapCount": 1,
+    "dayLocal": "2026-10-25T12:30:00",
+    "nowLocal": "2026-10-25T12:30:00",
+    "activities": [
+      {
+        "type": "sleeping",
+        "startLocal": "2026-10-25T12:05:00",
+        "endLocal": null,
+        "deleted": false,
+        "inProgress": false
+      }
+    ]
+  }
+]
