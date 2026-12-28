@@ -28,6 +28,7 @@ from urllib.parse import quote
 
 import aiohttp
 
+from .activities import coerce_int
 from .const import (
     ANDROID_CERTIFICATE_SHA1,
     ANDROID_PACKAGE_NAME,
@@ -490,7 +491,11 @@ class BabyDaybookApi:
         parent = f"babyData/{baby_document_id(baby_uid)}"
         documents = await self.async_list_collection(session, f"{parent}/{COLLECTION_ACTIONS}")
         rows = [document["data"] for document in documents]
-        rows.sort(key=lambda row: row.get("startMillis") or 0)
+        # Sorted through the same coercion the coordinator sorts held rows by:
+        # Firestore integers arrive as strings on some rows, and a key that mixes
+        # the two raises TypeError — which is not a read failure to any handler
+        # here, so the poll would repeat this listing for ever.
+        rows.sort(key=lambda row: coerce_int(row.get("startMillis"), 0))
         return rows
 
     async def async_list_actions_changed_since(
@@ -594,7 +599,9 @@ class BabyDaybookApi:
         parent = f"babyData/{baby_document_id(baby_uid)}"
         documents = await self.async_list_collection(session, f"{parent}/{COLLECTION_GROWTH}")
         rows = [document["data"] for document in documents]
-        rows.sort(key=lambda row: row.get("dateMillis") or 0, reverse=True)
+        # Coerced for the same reason the log is: a date that arrives as a string
+        # would raise out of the listing rather than sort.
+        rows.sort(key=lambda row: coerce_int(row.get("dateMillis"), 0), reverse=True)
         return rows
 
 

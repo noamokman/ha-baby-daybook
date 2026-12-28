@@ -410,3 +410,37 @@ async def test_a_walk_with_a_row_to_stand_on_does_not_reread_its_ties(monkeypatc
     assert again.position == first.position
     assert "where" not in calls[-1]
     assert calls[-1]["startAt"]["values"][1]["referenceValue"].endswith("dailyActions/t3")
+
+
+async def test_a_listing_sorts_times_that_arrive_as_strings(monkeypatch):
+    """Numeric fields arrive as strings on some rows, and a key that mixes them
+    raises TypeError — which nothing here reads as a failed read, so the poll
+    would retry the same listing for ever. The listing sorts on the number."""
+    documents = [
+        {"name": f"{DOCUMENT_ROOT}/babyData/babyUid_adam0001/dailyActions/b",
+         "fields": {"uid": {"stringValue": "b"}, "startMillis": {"stringValue": "2000"}}},
+        {"name": f"{DOCUMENT_ROOT}/babyData/babyUid_adam0001/dailyActions/a",
+         "fields": {"uid": {"stringValue": "a"}, "startMillis": {"stringValue": "1000"}}},
+        {"name": f"{DOCUMENT_ROOT}/babyData/babyUid_adam0001/dailyActions/c",
+         "fields": {"uid": {"stringValue": "c"}, "startMillis": {"integerValue": "1500"}}},
+    ]
+    api = _answering_api(monkeypatch, [{"documents": documents}])
+
+    listed = await api.async_list_actions(_Session(), "adam0001")
+
+    assert [row["uid"] for row in listed] == ["a", "c", "b"]
+
+
+async def test_a_growth_listing_sorts_times_that_arrive_as_strings(monkeypatch):
+    """The same for the growth readings, which sort newest first."""
+    documents = [
+        {"name": f"{DOCUMENT_ROOT}/babyData/babyUid_adam0001/growth/older",
+         "fields": {"uid": {"stringValue": "older"}, "dateMillis": {"stringValue": "1000"}}},
+        {"name": f"{DOCUMENT_ROOT}/babyData/babyUid_adam0001/growth/newer",
+         "fields": {"uid": {"stringValue": "newer"}, "dateMillis": {"integerValue": "2000"}}},
+    ]
+    api = _answering_api(monkeypatch, [{"documents": documents}])
+
+    listed = await api.async_list_growth(_Session(), "adam0001")
+
+    assert [row["uid"] for row in listed] == ["newer", "older"]
