@@ -30,6 +30,7 @@ from custom_components.baby_daybook.const import (
     CONF_REFRESH_TOKEN,
     CONF_USER_ID,
     DOMAIN,
+    QUERY_PAGE_SIZE,
     SVT_CURSOR_OVERLAP,
 )
 from custom_components.baby_daybook.coordinator import (
@@ -1953,3 +1954,82 @@ async def test_removing_an_entry_clears_its_own_repair_notices(hass, monkeypatch
 
     assert mine not in ir.async_get(hass).issues
     assert theirs in ir.async_get(hass).issues
+
+
+async def test_a_repair_notice_clears_even_when_no_baby_can_be_read(hass, monkeypatch):
+    """Reconciliation is about the selection, and needs only the membership read.
+
+    A notice for a baby the selection has dropped must go even when the babies
+    that remain cannot be read — including an auth failure that ends the loop
+    early. Otherwise the notice outlives the very action its advice recommends.
+    """
+
+    class DeniedThenBrokenApi(FakeApi):
+        babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
+        unreadable = False
+
+        async def async_get_baby(self, session, baby_uid):
+            if not self.unreadable:
+                if baby_uid == ADAM["uid"]:
+                    raise BabyDaybookPermissionError(
+                        "no", status=403, code="PERMISSION_DENIED"
+                    )
+                return await super().async_get_baby(session, baby_uid)
+            raise BabyDaybookAuthError("the session was revoked", code="UNAUTHENTICATED")
+
+    entry = await setup_entry(
+        hass, monkeypatch, api_class=DeniedThenBrokenApi, babies=[ADAM["uid"], OREN["uid"]]
+    )
+    adam_notice = (DOMAIN, cannot_read_key(ADAM["uid"]))
+    assert adam_notice in ir.async_get(hass).issues
+
+    # Adam is dropped from the selection, and now nothing that remains can be read.
+    api = FakeApi.instances[-1]
+    api.unreadable = True
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_BABIES: [OREN["uid"]]}
+    )
+    await hass.async_block_till_done()
+
+    assert adam_notice not in ir.async_get(hass).issues
+
+
+async def test_a_capped_increment_is_not_published_as_current(hass, monkeypatch):
+    """A walk that stopped at the page cap has not seen the whole increment.
+
+    What it returned is real and the position advanced, so the next polls finish
+    the backlog — but until one does, a row beyond the cap (an edit, a correction,
+    a soft deletion) may supersede what is held, and the payload says so.
+    """
+
+    class CappedThenDoneApi(FakeApi):
+        capped = True
+        pages: ClassVar[list[ActionPage]] = []
+
+        async def async_list_actions_changed_since(
+            self, session, baby_uid, since, position=None, limit=QUERY_PAGE_SIZE
+        ):
+            self.changed_row_counts.append(0)
+            if self.capped:
+                return ActionPage([], position, exhausted=False)
+            return ActionPage([], position)
+
+    entry = await setup_entry(hass, monkeypatch, api_class=CappedThenDoneApi)
+    api = FakeApi.instances[-1]
+
+    # The listing at setup is the whole collection; the first poll after it is the
+    # one that follows the log, and this backend answers with a page that stopped
+    # at the cap.
+    await _refresh(entry, hass)
+    baby = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
+
+    assert len(api.changed_row_counts) >= 1, "the baby was never followed by an increment"
+    assert baby.stale_since is not None
+
+    # The backlog drains: the next poll's read reaches the end, and the payload
+    # stops being reported as held.
+    api.capped = False
+    await _refresh(entry, hass)
+
+    baby = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
+    assert baby.stale_since is None

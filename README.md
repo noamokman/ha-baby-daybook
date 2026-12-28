@@ -144,7 +144,9 @@ query filtered *or* sorted on `startMillis` is refused outright. So the log is r
   newest write time, is what the next poll asks from: a row that shares a write time with the last one
   read is not asked for twice.
 * **A burst of writes** (a bulk edit in the app, or a restore that stamps many rows within seconds):
-  read once, one read per row; the walk then stands past the burst and the next poll reads nothing.
+  read once, one read per row; the walk then stands past the burst and the next poll reads nothing. One
+  read stops at 40 pages (12,000 rows), so a backlog larger than that is finished over the next polls —
+  until one of them reaches the end, that baby's payload is published as held rather than current.
 * **Every 10 minutes**: growth / teething / daily notes are re-read (they change rarely).
 * Rows older than **14 days** are let go: the entities read today and the last of each kind, and the
   prediction reads today's naps, so a long-lived instance does not grow with the account's history.

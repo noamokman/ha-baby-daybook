@@ -376,6 +376,9 @@ async def test_a_backend_that_repeats_a_page_ends_the_drain(monkeypatch):
 
     assert calls == MAX_INCREMENT_PAGES
     assert len(page.rows) == 3 * MAX_INCREMENT_PAGES
+    # Stopping at the cap is not the end of the result, and the caller has to be
+    # able to tell: what came back may be superseded by a row beyond the cap.
+    assert page.exhausted is False
 
 
 async def test_a_walk_with_a_row_to_stand_on_does_not_reread_its_ties(monkeypatch):

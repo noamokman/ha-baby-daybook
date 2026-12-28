@@ -34,6 +34,7 @@ from .const import (
     DEFAULT_POLL_INTERVAL,
     DOMAIN,
     LOG_RELIST_INTERVAL,
+    MAX_INCREMENT_PAGES,
     SVT_CURSOR_OVERLAP,
 )
 from .summary import BabySummary
@@ -70,8 +71,10 @@ class BabyData:
     metadata_fetched_at: datetime | None = None
     summary: BabySummary | None = None
     # Set while this baby's payload is held from an earlier poll because a read
-    # for it failed. Nothing else hides the age of a held payload: the update
-    # itself succeeds, so entities report it as an attribute.
+    # for it failed, or because an increment stopped at the page cap before it
+    # reached the end of the log — what is held may be superseded by a row beyond
+    # it. Nothing else hides the age of a held payload: the update itself
+    # succeeds, so entities report it as an attribute.
     stale_since: datetime | None = None
 
     @property
@@ -237,6 +240,13 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 )
                 dropped = True
 
+        # Reconciliation needs the membership read and nothing else, so it happens
+        # here rather than at the end of the poll: a baby that fails to be read —
+        # or an auth failure that ends the loop early — must not keep a notice
+        # alive for a baby the selection has already dropped. A poll that could not
+        # read the membership never reaches this line.
+        self._reconcile_cannot_read(selected)
+
         data = BabyDaybookData()
         failures: list[BabyDaybookError] = []
         # Every child this poll has confirmed should not be served any more: the
@@ -273,7 +283,6 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         # previous payload would keep serving the baby the account just stopped
         # letting us read, in the entities and in a diagnostics download alike.
         # Only a failure that a retry could fix is worth raising for.
-        self._reconcile_cannot_read(selected)
         return data
 
     async def _async_load_baby(
@@ -303,7 +312,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 self._clear_cannot_read(uid)
                 return _BabyOutcome(dropped=True)
             baby.profile = profile
-            await self._async_refresh_activities(baby, now)
+            followed = await self._async_refresh_activities(baby, now)
             reconciled = True
         except BabyDaybookAuthError as err:
             if not reconciled:
@@ -358,6 +367,19 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             baby.stale_since = held.stale_since or now
         else:
             baby.stale_since = None
+        if not followed:
+            # The walk stopped at the page cap with rows still to read, so what is
+            # held may be superseded by a row beyond it — an edit, a correction or a
+            # soft deletion this poll never saw. The rows stand and the position
+            # advanced, so the next polls finish the backlog and clear this; until
+            # then the payload is published as held, not as current.
+            _LOGGER.warning(
+                "Baby Daybook: the increment for %s did not finish within %s pages; "
+                "carrying on from where it stopped",
+                uid,
+                MAX_INCREMENT_PAGES,
+            )
+            baby.stale_since = baby.stale_since or now
         self._clear_cannot_read(uid)
 
         return _BabyOutcome(baby=self._summarize(baby, now, tz))
@@ -433,7 +455,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         )
         return baby
 
-    async def _async_refresh_activities(self, baby: BabyData, now: datetime) -> None:
+    async def _async_refresh_activities(self, baby: BabyData, now: datetime) -> bool:
         """Load a baby's log once, then follow it by server timestamp.
 
         The app's records live in ``dailyActions``, which the backend will not
@@ -449,12 +471,17 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         The listing also runs again once a day: a ``svt`` poll notices a write,
         while a row that left the collection without one would otherwise stay
         held until the next reload.
+
+        Returns whether the log was followed to the end of what matched: a listing
+        always is, while an increment that stopped at the page cap is not, and the
+        caller has to publish what it holds differently when it was not.
         """
         relist_due = (
             baby.log_listed_at is None or now - baby.log_listed_at >= LOG_RELIST_INTERVAL
         )
         if not baby.log_loaded or relist_due:
             rows = await self.api.async_list_actions(self.session, baby.uid)
+            followed = True
             baby.log_loaded = True
             baby.log_listed_at = now
             # A listing is the whole collection, so it decides what is held: a row
@@ -479,6 +506,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 self.session, baby.uid, since, position=position
             )
             rows = page.rows
+            followed = page.exhausted
             # A read that returned nothing hands back the place it started from,
             # so the walk is left exactly where it was.
             baby.read_position = page.position
@@ -504,6 +532,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             (row for row in held.values() if (coerce_int(row.get("startMillis"), 0) or 0) >= cutoff),
             key=lambda row: coerce_int(row.get("startMillis"), 0) or 0,
         )
+        return followed
 
     async def _async_refresh_metadata(self, baby: BabyData, now: datetime) -> None:
         fetched = baby.metadata_fetched_at

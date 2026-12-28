@@ -79,10 +79,16 @@ class ActionPage:
     ``position`` is the place of the last row read, or the place the read started
     from when it returned nothing — so a caller stores it either way, and a read
     that comes back empty leaves the walk exactly where it was.
+
+    ``exhausted`` says whether the walk reached the end of what matched. A walk
+    that stopped at the page cap, or on a row it could not page past, still has
+    rows to read: what it returned is real, but it is not the whole increment, and
+    the caller needs to know that before it calls its view of the log current.
     """
 
     rows: list[dict[str, Any]]
     position: ActionPosition | None
+    exhausted: bool = True
 
 
 class BabyDaybookError(Exception):
@@ -582,12 +588,12 @@ class BabyDaybookApi:
                     "Baby Daybook: the increment for %s has no position to page on",
                     baby_uid,
                 )
-                return ActionPage(rows, read_position)
+                return ActionPage(rows, read_position, exhausted=False)
         _LOGGER.debug(
             "Baby Daybook: the increment for %s did not reach the end of the result",
             baby_uid,
         )
-        return ActionPage(rows, read_position)
+        return ActionPage(rows, read_position, exhausted=False)
 
     async def async_list_growth(self, session: BabyDaybookSession, baby_uid: str) -> list[dict[str, Any]]:
         """Growth measurements, newest first.
