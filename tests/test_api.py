@@ -8,6 +8,8 @@ change, and a 403 from a throttle is an ordinary failure.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
 from custom_components.baby_daybook.api import (
@@ -147,3 +149,81 @@ async def test_a_document_without_a_name_is_not_a_missing_document(monkeypatch):
 
     with pytest.raises(BabyDaybookApiError):
         await api.async_get_document(_Session(), "babyData/babyUid_adam0001")
+
+
+async def test_a_membership_link_is_read_as_the_bare_uid(monkeypatch):
+    """The app names its link documents ``babyUid_<uid>`` and stores no uid field.
+
+    Left prefixed, that uid matches no saved selection, and the account looks
+    like it has none of its babies any more — which is what the coordinator
+    compares membership against, so the whole poll comes out empty.
+    """
+    accepted = {
+        "name": "projects/p/databases/(default)/documents/userData/user-123"
+        "/acceptedInvites/babyUid_adam0001",
+        "fields": {"acceptedMillis": {"integerValue": "1754998659691"}},
+    }
+    api = _answering_api(monkeypatch, [{"documents": []}, {"documents": [accepted]}])
+
+    assert await api.async_list_baby_uids(_Session()) == ["adam0001"]
+
+
+async def test_a_link_that_names_its_own_baby_uid_is_believed(monkeypatch):
+    """A created-baby link carrying ``babyUid`` uses it, prefix or not."""
+    created = {
+        "name": "projects/p/databases/(default)/documents/userData/user-123"
+        "/createdBabies/babyUid_adam0001",
+        "fields": {"babyUid": {"stringValue": "adam0001"}},
+    }
+    api = _answering_api(monkeypatch, [{"documents": [created]}, {"documents": []}])
+
+    assert await api.async_list_baby_uids(_Session()) == ["adam0001"]
+
+
+async def test_the_incremental_read_follows_the_write_timestamp(monkeypatch):
+    """The log is followed by ``svt``: the only field the backend indexes there.
+
+    A ``startMillis`` filter or sort is refused outright (400, "requires a
+    COLLECTION_DESC index"), so the query may not mention it at all.
+    """
+    api = _answering_api(monkeypatch, [[]])
+    captured: dict = {}
+    real = api.async_run_query
+
+    async def _capture(session, parent, query):
+        captured["parent"] = parent
+        captured["query"] = query
+        return await real(session, parent, query)
+
+    monkeypatch.setattr(api, "async_run_query", _capture)
+
+    await api.async_list_actions_changed_since(
+        _Session(), "adam0001", datetime(2026, 12, 28, 6, 0, tzinfo=UTC)
+    )
+
+    assert captured["parent"] == "babyData/babyUid_adam0001"
+    structured = captured["query"]["structuredQuery"]
+    assert structured["from"] == [{"collectionId": "dailyActions"}]
+    assert structured["where"]["fieldFilter"] == {
+        "field": {"fieldPath": "svt"},
+        "op": "GREATER_THAN",
+        "value": {"timestampValue": "2026-12-28T06:00:00Z"},
+    }
+    assert structured["orderBy"] == [{"field": {"fieldPath": "svt"}, "direction": "ASCENDING"}]
+
+
+async def test_the_log_listing_returns_the_rows_oldest_first(monkeypatch):
+    """The listing is the whole ``dailyActions`` collection, ordered by start."""
+    documents = [
+        {"name": "projects/p/databases/(default)/documents/babyData/babyUid_adam0001"
+                 "/dailyActions/b",
+         "fields": {"uid": {"stringValue": "b"}, "startMillis": {"integerValue": "2000"}}},
+        {"name": "projects/p/databases/(default)/documents/babyData/babyUid_adam0001"
+                 "/dailyActions/a",
+         "fields": {"uid": {"stringValue": "a"}, "startMillis": {"integerValue": "1000"}}},
+    ]
+    api = _answering_api(monkeypatch, [{"documents": documents}])
+
+    listed = await api.async_list_actions(_Session(), "adam0001")
+
+    assert [row["uid"] for row in listed] == ["a", "b"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -10,10 +11,12 @@ from zoneinfo import ZoneInfo
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from . import summary as summary_module
+from .activities import coerce_bool, coerce_int
 from .api import (
     BabyDaybookApi,
     BabyDaybookAuthError,
@@ -24,13 +27,13 @@ from .api import (
     baby_document_id,
 )
 from .const import (
-    BACKFILL_DAYS,
+    ACTIVITY_RETENTION_DAYS,
     COLLECTION_DAILY_NOTES,
     COLLECTION_TEETHING,
     DEFAULT_POLL_INTERVAL,
     DOMAIN,
-    QUERY_PAGE_SIZE,
-    RECONCILE_WINDOW,
+    LOG_RELIST_INTERVAL,
+    SVT_CURSOR_OVERLAP,
 )
 from .summary import BabySummary
 
@@ -51,7 +54,14 @@ class BabyData:
     growth: list[dict[str, Any]] = field(default_factory=list)
     teeth: list[dict[str, Any]] = field(default_factory=list)
     daily_notes: list[dict[str, Any]] = field(default_factory=list)
-    last_seen_millis: int = 0
+    # The log is loaded once per baby (``log_loaded``), by listing the
+    # collection, and followed from then on by ``last_svt``: the server timestamp
+    # of the newest row this coordinator has seen. ``log_listed_at`` is when that
+    # listing last ran, so it can run again daily as a safety net. ``None`` means
+    # "nothing seen yet", which only stays true until the first load finishes.
+    log_loaded: bool = False
+    log_listed_at: datetime | None = None
+    last_svt: datetime | None = None
     metadata_fetched_at: datetime | None = None
     summary: BabySummary | None = None
     # Set while this baby's payload is held from an earlier poll because a read
@@ -83,13 +93,29 @@ class BabyDaybookData:
         return self.babies.get(uid)
 
 
+def _deleted(row: Mapping[str, Any]) -> bool:
+    """The app soft-deletes: the row stays in the collection, marked deleted.
+
+    ``deleted`` arrives as ``0``/``1`` on some rows and as a real boolean on
+    others, which is why it goes through the same coercion the summaries use.
+    """
+    return coerce_bool(row.get("deleted"))
+
+
+def _newest_svt(rows: Iterable[Mapping[str, Any]]) -> datetime | None:
+    """The newest server timestamp of ``rows``, ignoring anything unparsable."""
+    stamps = [stamp for stamp in (row.get("svt") for row in rows) if isinstance(stamp, datetime)]
+    return max(stamps) if stamps else None
+
+
 def _carry_forward(previous: BabyData | None, uid: str) -> BabyData:
     """Start this poll's baby from the previous payload's state.
 
-    The incremental cursor (``last_seen_millis``) and the metadata cache
-    (``metadata_fetched_at``) only save anything if they survive a poll: a fresh
-    ``BabyData`` every time re-reads the whole backfill window and every growth,
-    teething and daily-note document on every single poll.
+    The sync cursor (``last_svt``, with ``log_loaded`` saying whether the one
+    full listing has happened) and the metadata cache (``metadata_fetched_at``)
+    only save anything if they survive a poll: a fresh ``BabyData`` every time
+    re-lists the whole log and re-reads every growth, teething and daily-note
+    document on every single poll.
 
     The lists are copied so the payload that entities are currently reading is
     never mutated while the new refresh is still in flight.
@@ -103,7 +129,9 @@ def _carry_forward(previous: BabyData | None, uid: str) -> BabyData:
         growth=list(previous.growth),
         teeth=list(previous.teeth),
         daily_notes=list(previous.daily_notes),
-        last_seen_millis=previous.last_seen_millis,
+        log_loaded=previous.log_loaded,
+        log_listed_at=previous.log_listed_at,
+        last_svt=previous.last_svt,
         metadata_fetched_at=previous.metadata_fetched_at,
     )
 
@@ -245,6 +273,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             profile = await self.api.async_get_baby(self.session, uid)
             if profile is None:
                 _LOGGER.debug("Baby Daybook: %s is gone from the account", uid)
+                self._clear_cannot_read(uid)
                 return _BabyOutcome(dropped=True)
             baby.profile = profile
             await self._async_refresh_activities(baby, now)
@@ -262,6 +291,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             return _BabyOutcome(baby=self._summarize(baby, now, tz), failure=err)
         except BabyDaybookPermissionError as err:
             _LOGGER.warning("Baby Daybook: no permission to read %s, dropping it: %s", uid, err)
+            self._report_cannot_read(uid, baby, err)
             return _BabyOutcome(dropped=True)
         except BabyDaybookError as err:
             if held is None:
@@ -284,6 +314,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             return _BabyOutcome(baby=self._summarize(baby, now, tz), failure=err)
         except BabyDaybookPermissionError as err:
             _LOGGER.warning("Baby Daybook: no permission to read %s, dropping it: %s", uid, err)
+            self._report_cannot_read(uid, baby, err)
             return _BabyOutcome(dropped=True)
         except BabyDaybookError as err:
             if held is None:
@@ -300,8 +331,36 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             baby.stale_since = held.stale_since or now
         else:
             baby.stale_since = None
+        self._clear_cannot_read(uid)
 
         return _BabyOutcome(baby=self._summarize(baby, now, tz))
+
+    def _cannot_read_issue_id(self, uid: str) -> str:
+        return f"cannot_read_baby_{uid}"
+
+    def _report_cannot_read(self, uid: str, baby: BabyData, err: BabyDaybookError) -> None:
+        """Make a baby that cannot be read visible instead of silently absent.
+
+        A denial is a decision, not a hiccup: the poll drops the baby and the
+        entry stays set up, so without this the integration publishes nothing for
+        that baby and says nothing about why — which reads exactly like a bug in
+        the integration rather than a decision made on the account.
+        """
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._cannot_read_issue_id(uid),
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="cannot_read_baby",
+            translation_placeholders={
+                "baby": str(baby.profile.get("name") or uid),
+                "error": str(err),
+            },
+        )
+
+    def _clear_cannot_read(self, uid: str) -> None:
+        ir.async_delete_issue(self.hass, DOMAIN, self._cannot_read_issue_id(uid))
 
     def _summarize(self, baby: BabyData, now: datetime, tz: ZoneInfo) -> BabyData:
         """Build a baby's summary from what this poll has, for publishing it.
@@ -323,68 +382,58 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         return baby
 
     async def _async_refresh_activities(self, baby: BabyData, now: datetime) -> None:
-        """Re-read a rolling window of activities and merge it into the held rows.
+        """Load a baby's log once, then follow it by server timestamp.
 
-        The backend can only be filtered on ``startMillis`` — there is no
-        modification-time cursor to poll on — so a query limited to rows newer
-        than the newest one we hold can never notice an edit to, or a deletion
-        of, an older row. Everything that started within ``RECONCILE_WINDOW`` is
-        therefore re-read on every poll, which makes those rows visible again;
-        a held row inside the re-read range that the backend does not return any
-        more was deleted in the app, so it is dropped instead of lingering in
-        the summaries until the next reload.
+        The app's records live in ``dailyActions``, which the backend will not
+        filter or sort on ``startMillis`` any more, so the first read is the whole
+        collection, listed page by page, and every later poll asks only for the
+        rows whose ``svt`` — the server timestamp of the last write — is newer
+        than the newest one already held. An edit, a correction and a soft delete
+        all bump ``svt``, so those arrive here; the old "newer than the newest
+        start we hold" query could never see them. What is held is trimmed to a
+        bounded window so a long-lived instance does not grow with the account's
+        whole history.
+
+        The listing also runs again once a day: a ``svt`` poll notices a write,
+        while a row that left the collection without one would otherwise stay
+        held until the next reload.
         """
-        if baby.last_seen_millis == 0:
-            since = int((now - timedelta(days=BACKFILL_DAYS)).timestamp() * 1000)
-        else:
-            # Never narrow the range to the cursor: the rolling window is what
-            # brings back the rows the app may have changed since the last poll.
-            window_start = int((now - RECONCILE_WINDOW).timestamp() * 1000)
-            since = min(baby.last_seen_millis, window_start)
-
-        rows = await self.api.async_list_activities_since(
-            self.session, baby.uid, since, limit=QUERY_PAGE_SIZE
+        relist_due = (
+            baby.log_listed_at is None or now - baby.log_listed_at >= LOG_RELIST_INTERVAL
         )
-
-        starts = [int(row.get("startMillis") or 0) for row in rows]
-        # A page shorter than the limit is the complete answer for everything
-        # after `since`. A full page may have been truncated, so it only proves
-        # the range at or above its oldest row — and rows sharing that oldest
-        # start could be the ones the limit cut off, so the boundary counts as
-        # proven. A held row is dropped only above it.
-        boundary = since if len(rows) < QUERY_PAGE_SIZE else min(starts)
-        returned = {str(row.get("uid")) for row in rows}
-        kept = [
-            activity
-            for activity in baby.activities
-            if int(activity.get("startMillis") or 0) <= boundary
-            or str(activity.get("uid")) in returned
-        ]
-        if len(kept) != len(baby.activities):
-            _LOGGER.debug(
-                "%s: %s activities were deleted in the app",
-                baby.uid,
-                len(baby.activities) - len(kept),
+        if not baby.log_loaded or relist_due:
+            rows = await self.api.async_list_actions(self.session, baby.uid)
+            baby.log_loaded = True
+            baby.log_listed_at = now
+            # A listing is the whole collection, so it decides what is held: a row
+            # that is simply not in it any more is not held either.
+            held: dict[str, dict[str, Any]] = {}
+        else:
+            rows = await self.api.async_list_actions_changed_since(
+                self.session, baby.uid, (baby.last_svt or now) - SVT_CURSOR_OVERLAP
             )
-            baby.activities = kept
+            # An increment only reports writes, so it merges into what is held.
+            held = {str(row.get("uid")): row for row in baby.activities}
 
-        # Rows inside the re-read range arrive again every poll, so an existing
-        # uid must be REPLACED, not skipped: a timer that was running when it
-        # first arrived gets its endMillis in a later poll, and an edited row
-        # gets its new values.
-        index = {str(activity.get("uid")): position for position, activity in enumerate(baby.activities)}
+        newest_svt = _newest_svt(rows)
+        if newest_svt is not None and (baby.last_svt is None or newest_svt > baby.last_svt):
+            baby.last_svt = newest_svt
+
+        # Merge by uid: a row the app has deleted is dropped rather than kept, an
+        # edited row replaces the one held under the same uid, and a new uid is
+        # added. Sorting restores start order, which fires have left.
         for row in rows:
             key = str(row.get("uid"))
-            if key in index:
-                baby.activities[index[key]] = row
-            else:
-                index[key] = len(baby.activities)
-                baby.activities.append(row)
-        baby.activities.sort(key=lambda activity: activity.get("startMillis") or 0)
+            if _deleted(row):
+                held.pop(key, None)
+                continue
+            held[key] = row
 
-        newest = max(starts, default=0)
-        if newest:
-            baby.last_seen_millis = newest - 1
+        cutoff = int((now - timedelta(days=ACTIVITY_RETENTION_DAYS)).timestamp() * 1000)
+        baby.activities = sorted(
+            (row for row in held.values() if (coerce_int(row.get("startMillis"), 0) or 0) >= cutoff),
+            key=lambda row: coerce_int(row.get("startMillis"), 0) or 0,
+        )
 
     async def _async_refresh_metadata(self, baby: BabyData, now: datetime) -> None:
         fetched = baby.metadata_fetched_at

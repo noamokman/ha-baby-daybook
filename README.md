@@ -23,6 +23,22 @@ when the next nap starts, and, while he is asleep, the time the app expects him 
 3. Settings → Devices & Services → *Add integration* → **Baby Daybook** → sign in with the
    same email and password you use in the app.
 
+### Signing in with Google, Facebook or Apple
+
+The integration signs in the way the app's account system does — email and password — so an
+account created with *Sign in with Google* (or Facebook, or Apple) has no password to give it yet.
+Baby Daybook's own sign-in screen is where you add one:
+
+1. In the Baby Daybook app, open the sign-in screen (an account that already has a password uses
+   **Forgot password** there instead).
+2. Choose **“e-mail me a link to set a password”**.
+3. Open the mail Baby Daybook sends to that address and set a password.
+4. Come back to Home Assistant and add the integration with **that email and password**.
+
+That *adds* a password to the same account: Google sign-in in the app keeps working, the phones may
+ask you to sign in once more afterwards, and Home Assistant still stores only a refresh token —
+never the password.
+
 The config flow signs in once and stores **only the Firebase refresh token**, never your
 password. If the account has several babies you pick which ones to expose, or turn on
 "Follow every baby" to include the whole account — and any baby added to it later. An empty
@@ -30,6 +46,11 @@ list on its own is refused rather than read as "everything": exposure is never w
 form that reads like it narrows it. Each baby becomes one Home Assistant device. If the
 session is revoked later, Home Assistant asks you to sign in again (reauth) rather than
 silently going stale.
+
+An account that is only *invited* to a baby works the same way — Baby Daybook shares the log with
+it, and so does this integration. If the account cannot read a baby the app can (a declined invite,
+a baby removed from the account), Home Assistant raises a repair notice naming it instead of
+showing an empty integration.
 
 The integration itself runs on Home Assistant **2025.3 or newer** (see `hacs.json`), but it ships its
 icon in a local `brand/` folder — a mechanism Home Assistant added in **2026.3**. On 2025.3 through
@@ -111,46 +132,39 @@ TZ=Asia/Jerusalem node generate-golden.mjs
 
 ## Polling and Firestore read cost
 
-Firestore's free tier allows **50,000 document reads per day**, and every read is billable, so
-the integration is deliberately frugal:
+Firestore's free tier allows **50,000 document reads per day**, and every read is billable, so the
+integration is deliberately frugal. The app's records live in the `dailyActions` collection, and the
+backend only indexes that collection on `svt`, the server timestamp of each row's last write — a
+query filtered *or* sorted on `startMillis` is refused outright. So the log is read like this:
 
-* **Setup**: one query backfilling `activities` for the last **7 days**, plus the baby profile.
-* **Every poll (default 60 s)**: 1 read for the baby profile, plus one `runQuery` for `activities`
-  that starts **48 hours** back — never at the cursor — limited to 300 rows.
+* **At setup, and once a day after that**: one full listing of `dailyActions` per baby, page by page.
+  On a two-year-old's account that is ~8,000 reads, once.
+* **Every poll (default 60 s)**: 1 read for the baby profile, plus one `runQuery` for the rows whose
+  `svt` moved since the newest one held — normally an empty answer, 0–2 rows.
 * **Every 10 minutes**: growth / teething / daily notes are re-read (they change rarely).
-* Growing collections are held in memory; detectors and sensors are computed locally.
+* Rows older than **14 days** are let go: the entities read today and the last of each kind, and the
+  prediction reads today's naps, so a long-lived instance does not grow with the account's history.
 
-That 48-hour window is the reconciliation range, and it is what the cost really follows: every
-row that *started* inside it is read again on every poll. It is deliberately not the cursor, and
-not just the running timer:
+Following `svt` is also what makes an edit, a correction and a deletion in the app arrive here at
+all: every write bumps it, so the changed row comes back in the next poll instead of waiting for a
+reload. The once-a-day listing is the safety net for the one thing a write cannot announce — a row
+that leaves the collection without one.
 
-* A timer that is still running when it is first fetched gets its `endMillis` later, so its row
-  has to be read again to turn "asleep" into a recorded nap.
-* A row the app *corrected* or soft-deleted inside the window comes back changed — or does not
-  come back at all, which is how a deletion in the app disappears here instead of lingering in the
-  summaries until the next reload. The page is capped at 300 rows, so a full page only proves the
-  range down to its oldest row: a deletion below that boundary waits for a page small enough to
-  cover it, which needs 300 activities inside two days.
-* Anything older than 48 hours is only ever read by the setup backfill.
-
-So the cost is roughly `polls per day × (1 + activities started in the last 48 hours)`:
-
-| Activities in 48 h | 60 s poll (1,440 polls/day) | 300 s poll (288 polls/day) |
-|---|---|---|
-| 5 | ~8.6 k reads/day | ~1.7 k |
-| 10 | ~15.8 k | ~3.2 k |
-| 20 | ~30.2 k | ~6.0 k |
-| 30 | ~44.6 k | ~8.9 k |
-
-A busy newborn with 30 rows in two days would eat the whole 50,000-read free tier at the default
-interval. Raising the poll interval in *Configure* → options divides that, and **300 s** leaves
-room for a busy baby; the options flow also exposes a **nap-count override** for the prediction,
-in case the app's `sleepPredictionNapCount` disagrees with what your baby actually does.
+That works out at roughly **1,000–2,000 reads/day** at the default interval (1,440 polls × about one
+read, plus the daily listing), so the free tier is no longer the constraint the earlier design made
+it. The poll interval in *Configure* → options still divides the poll half of that; the options flow
+also exposes a **nap-count override** for the prediction, in case the app's
+`sleepPredictionNapCount` disagrees with what your baby actually does.
 
 ## Troubleshooting
 
-* **"Incorrect email or password"** — the app may use Google/Apple sign-in. This integration only
-  supports email/password accounts; set a password in the app first.
+* **"Incorrect email or password"** — if you sign in to the app with Google, Facebook or Apple, that
+  account has no password yet: choose *“e-mail me a link to set a password”* on the app's sign-in
+  screen, set one, and enter it here. Setting it does not change how you sign in to the app.
+* **The integration is added but the baby has no entities** — look for a repair notice: it names the
+  baby and the backend's reason. The usual cause is that the account may no longer read that baby
+  (a declined invite, or a baby that was removed in the app), which the integration cannot fix from
+  here — check in the app that this account can still see the baby's log.
 * **Everything unavailable after a while** — the session was revoked; use *Reconfigure* to sign in
   again.
 * **Prediction entities unavailable for a newborn or an older toddler** — expected; the app's

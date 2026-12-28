@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 from zoneinfo import ZoneInfo
 
@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Event, callback
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -26,6 +27,7 @@ from custom_components.baby_daybook.const import (
     CONF_REFRESH_TOKEN,
     CONF_USER_ID,
     DOMAIN,
+    SVT_CURSOR_OVERLAP,
 )
 from custom_components.baby_daybook.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -47,17 +49,48 @@ def millis(hour: int, minute: int) -> int:
     return int(datetime(NOW.year, NOW.month, NOW.day, hour, minute, tzinfo=TZ).timestamp() * 1000)
 
 
-ACTIVITIES = [
-    {"uid": "a1", "type": "sleeping", "startMillis": millis(9, 0), "endMillis": millis(10, 30)},
-    {"uid": "a2", "type": "bottle", "startMillis": millis(11, 0), "endMillis": millis(11, 15),
-     "amount": 150, "amountUnit": "ml"},
-    {"uid": "a3", "type": "diaper_change", "startMillis": millis(11, 30),
-     "endMillis": millis(11, 31), "pee": 1, "poo": 0},
-]
+def _svt(millis_value: int) -> datetime:
+    """A row's server write time, taken from its start so fixtures stay fixed."""
+    return datetime.fromtimestamp(millis_value / 1000, tz=UTC)
+
+
+def with_svt(rows: list[dict]) -> list[dict]:
+    """Rows as the backend stores them: each carries `svt`, its last write time."""
+    return [{**row, "svt": _svt(int(row["startMillis"]))} for row in rows]
+
+
+def after_everything_held(rows: list[dict]) -> datetime:
+    """A write timestamp newer than every row the test is already holding."""
+    return max(row["svt"] for row in rows) + timedelta(minutes=1)
+
+
+def soft_delete(rows: list[dict], uid: str) -> None:
+    """Delete a row the way the app does: kept in the collection, flagged, with a
+    new write time — which is what lets a poll notice the removal at all."""
+    stamp = after_everything_held(rows)
+    for row in rows:
+        if row["uid"] == uid:
+            row["deleted"] = 1
+            row["svt"] = stamp
+
+
+ACTIVITIES = with_svt(
+    [
+        {"uid": "a1", "type": "sleeping", "startMillis": millis(9, 0), "endMillis": millis(10, 30)},
+        {"uid": "a2", "type": "bottle", "startMillis": millis(11, 0), "endMillis": millis(11, 15),
+         "amount": 150, "amountUnit": "ml"},
+        {"uid": "a3", "type": "diaper_change", "startMillis": millis(11, 30),
+         "endMillis": millis(11, 31), "pee": 1, "poo": 0},
+    ]
+)
 
 
 class FakeApi:
-    """Stands in for BabyDaybookApi: no HTTP, deterministic rows."""
+    """Stands in for BabyDaybookApi: no HTTP, deterministic rows.
+
+    It models the two reads the coordinator makes — one full listing of the log
+    per baby, then `svt` increments — so a test can tell them apart.
+    """
 
     instances: ClassVar[list[FakeApi]] = []
     # The babies on the account. Membership discovery and profile reads are the
@@ -65,7 +98,9 @@ class FakeApi:
     babies: ClassVar[list[dict]] = [dict(ADAM)]
 
     def __init__(self, *args, **kwargs):
-        self.calls: list[tuple] = []
+        self.listing_calls: list[str] = []
+        self.changed_calls: list[tuple[str, datetime]] = []
+        self.changed_row_counts: list[int] = []
         self.growth_calls = 0
         self.collection_calls = 0
         self.profile_calls: list[str] = []
@@ -85,9 +120,15 @@ class FakeApi:
         self.collection_calls += 1
         return [dict(baby) for baby in self.babies]
 
-    async def async_list_activities_since(self, session, baby_uid, since, limit=None):
-        self.calls.append(("activities", baby_uid, since, limit))
+    async def async_list_actions(self, session, baby_uid):
+        self.listing_calls.append(baby_uid)
         return [dict(row) for row in ACTIVITIES]
+
+    async def async_list_actions_changed_since(self, session, baby_uid, since, limit=None):
+        self.changed_calls.append((baby_uid, since))
+        rows = [dict(row) for row in ACTIVITIES if row["svt"] > since]
+        self.changed_row_counts.append(len(rows))
+        return rows
 
     async def async_list_growth(self, session, baby_uid):
         self.growth_calls += 1
@@ -181,7 +222,8 @@ async def test_a_stale_selection_serves_nothing_rather_than_widening(hass, monke
     await hass.async_block_till_done()
     assert entry.runtime_data.coordinator.data.babies == {}
     # Nobody else's data was collected on the way.
-    assert not [call for call in FakeApi.instances[-1].calls if call[0] == "activities"]
+    api = FakeApi.instances[-1]
+    assert api.listing_calls == [] and api.changed_calls == []
 
 
 async def test_sensor_values_from_the_fetched_rows(hass, monkeypatch):
@@ -212,7 +254,7 @@ async def test_sleeping_now_turns_on_for_a_running_timer(hass, monkeypatch):
     running = {**ACTIVITIES[0], "endMillis": 0, "inProgress": 1}
 
     class RunningApi(FakeApi):
-        async def async_list_activities_since(self, session, baby_uid, since, limit=None):
+        async def async_list_actions(self, session, baby_uid):
             return [dict(running)]
 
     # The fixture rows are Jerusalem-local; HA's own time zone decides which day
@@ -273,15 +315,25 @@ async def test_diagnostics_redact_secrets(hass, monkeypatch):
     assert baby["prediction_output"]["sleeps"]
 
 
-async def test_activities_are_polled_with_a_backfill_cursor(hass, monkeypatch):
+async def test_the_log_is_listed_once_and_then_followed_by_svt(hass, monkeypatch):
+    """The first read lists the collection; later polls only ask for writes."""
     FakeApi.instances.clear()
-    await setup_entry(hass, monkeypatch)
+    entry = await setup_entry(hass, monkeypatch)
     api = FakeApi.instances[-1]
-    assert api.calls, "expected at least one activity query"
-    _, baby_uid, since, limit = api.calls[0]
+    assert api.listing_calls == [ADAM["uid"]]
+    assert api.changed_calls == []
+
+    await _refresh(entry, hass)
+
+    # The collection is not listed again on a plain poll, and the incremental
+    # read reaches back a little from the newest write held rather than from
+    # epoch or from a start-time cursor.
+    assert api.listing_calls == [ADAM["uid"]]
+    assert len(api.changed_calls) == 1
+    baby_uid, since = api.changed_calls[0]
+    newest = max(row["svt"] for row in ACTIVITIES)
     assert baby_uid == ADAM["uid"]
-    assert since > 0  # backfilled relative to now, not from epoch
-    assert limit is not None
+    assert newest - SVT_CURSOR_OVERLAP <= since <= newest
 
 
 async def test_polling_keeps_the_cursor_and_the_metadata_cache(hass, monkeypatch):
@@ -290,18 +342,15 @@ async def test_polling_keeps_the_cursor_and_the_metadata_cache(hass, monkeypatch
     entry = await setup_entry(hass, monkeypatch)
     coordinator = entry.runtime_data.coordinator
     api = FakeApi.instances[-1]
-    first_since = api.calls[0][2]
     metadata_calls = (api.growth_calls, api.collection_calls)
 
     await coordinator.async_refresh()
     await hass.async_block_till_done()
 
-    assert len(api.calls) == 2
-    # Incremental, but never narrower than the rolling reconcile window: the
-    # rows a correction or a deletion could touch come back on every poll.
-    oldest_held = min(int(row["startMillis"]) for row in ACTIVITIES)
-    assert api.calls[1][2] > first_since
-    assert api.calls[1][2] <= oldest_held - 1
+    assert len(api.changed_calls) == 1
+    # The incremental read only asks for writes since the newest row held, rewound
+    # a little: the 9:00 sleep is not re-read by an 11:30 poll.
+    assert api.changed_row_counts[0] < len(ACTIVITIES)
     # Growth, teething and daily notes are cached between metadata refreshes.
     assert (api.growth_calls, api.collection_calls) == metadata_calls
 
@@ -369,13 +418,19 @@ def _selector(schema, key):
 
 
 class MutableApi(FakeApi):
-    """FakeApi whose rows the test can edit or delete between polls."""
+    """FakeApi whose log the test can edit, soft-delete or extend between polls."""
 
     rows: ClassVar[list[dict]] = []
 
-    async def async_list_activities_since(self, session, baby_uid, since, limit=None):
-        self.calls.append(("activities", baby_uid, since, limit))
+    async def async_list_actions(self, session, baby_uid):
+        self.listing_calls.append(baby_uid)
         return [dict(row) for row in self.rows]
+
+    async def async_list_actions_changed_since(self, session, baby_uid, since, limit=None):
+        self.changed_calls.append((baby_uid, since))
+        rows = [dict(row) for row in self.rows if row["svt"] > since]
+        self.changed_row_counts.append(len(rows))
+        return rows
 
 
 async def _refresh(entry, hass):
@@ -383,15 +438,16 @@ async def _refresh(entry, hass):
     await hass.async_block_till_done()
 
 
-async def test_activity_deleted_in_the_app_leaves_the_summaries(hass, monkeypatch):
-    """Deleting an entry must reach HA on the next poll, not on the next reload."""
+async def test_a_row_deleted_in_the_app_leaves_the_summaries(hass, monkeypatch):
+    """A soft delete must reach HA on the next poll, not on the next reload."""
     MutableApi.rows[:] = [dict(row) for row in ACTIVITIES]
     entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
     assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
 
-    # The bottle is removed in the app; it is older than the newest row, so a
-    # cursor-only query would never ask for it again.
-    MutableApi.rows[:] = [row for row in MutableApi.rows if row["uid"] != "a2"]
+    # The app deletes the bottle: the row stays in the collection, flagged
+    # deleted, with a write time an `svt` poll picks up — the old start-time
+    # cursor could never have asked for a row this old again.
+    soft_delete(MutableApi.rows, "a2")
     await _refresh(entry, hass)
 
     babies = entry.runtime_data.coordinator.data.babies
@@ -399,15 +455,17 @@ async def test_activity_deleted_in_the_app_leaves_the_summaries(hass, monkeypatc
     assert hass.states.get("sensor.adam_bottle_volume_today").state in ("0.0", "0")
 
 
-async def test_activity_edited_in_the_app_replaces_the_held_row(hass, monkeypatch):
-    """A corrected end time is re-read even though its start did not change."""
+async def test_a_row_edited_in_the_app_replaces_the_held_one(hass, monkeypatch):
+    """A corrected end time arrives with a new write time, whatever its start."""
     MutableApi.rows[:] = [dict(row) for row in ACTIVITIES]
     entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
     before = hass.states.get("sensor.adam_sleep_today").state
 
+    stamp = after_everything_held(MutableApi.rows)
     for row in MutableApi.rows:
         if row["uid"] == "a1":
             row["endMillis"] = millis(11, 0)  # the nap was 30 minutes longer
+            row["svt"] = stamp
     await _refresh(entry, hass)
 
     assert hass.states.get("sensor.adam_sleep_today").state != before
@@ -415,57 +473,65 @@ async def test_activity_edited_in_the_app_replaces_the_held_row(hass, monkeypatc
     assert next(row for row in held if row["uid"] == "a1")["endMillis"] == millis(11, 0)
 
 
-async def test_rows_older_than_a_full_page_are_kept(hass, monkeypatch):
-    """A truncated page proves nothing about the rows below its oldest entry."""
-    old = {"uid": "old", "type": "bottle", "startMillis": millis(9, 0),
-           "endMillis": millis(9, 15), "amount": 100, "amountUnit": "ml"}
-    later = [
-        {"uid": f"n{index:03d}", "type": "diaper_change", "startMillis": millis(10, 0) + index * 1000,
-         "endMillis": millis(10, 0) + index * 1000 + 1000, "pee": 1, "poo": 0}
-        for index in range(300)  # exactly the page size: the page below "old" may be cut off
-    ]
-    MutableApi.rows[:] = [old, *later]
-    entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
-
-    del MutableApi.rows[0]  # "old" is still held but the full page no longer shows it
-    await _refresh(entry, hass)
-
-    babies = entry.runtime_data.coordinator.data.babies
-    uids = [row["uid"] for row in babies[ADAM["uid"]].activities]
-    assert "old" in uids
-
-
-async def test_the_whole_window_deleted_in_the_app_clears_the_rows(hass, monkeypatch):
-    """An empty (complete) page means every held row in the window is gone."""
+async def test_a_log_emptied_in_the_app_clears_the_held_rows(hass, monkeypatch):
+    """Every row soft-deleted at once leaves nothing held."""
     MutableApi.rows[:] = [dict(row) for row in ACTIVITIES]
     entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
     assert entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities
 
-    MutableApi.rows.clear()
+    stamp = after_everything_held(MutableApi.rows)
+    for row in MutableApi.rows:
+        row["deleted"] = 1
+        row["svt"] = stamp
     await _refresh(entry, hass)
 
     assert entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities == []
 
 
-async def test_rows_tied_with_a_full_page_boundary_are_kept(hass, monkeypatch):
-    """A row sharing the oldest returned start may be one the limit cut off."""
-    boundary = millis(10, 0)
-    tied = {"uid": "tied", "type": "bottle", "startMillis": boundary,
-            "endMillis": boundary + 60_000, "amount": 50, "amountUnit": "ml"}
-    page = [
-        {"uid": f"n{index:03d}", "type": "diaper_change", "startMillis": boundary + (index + 1) * 1000,
-         "endMillis": boundary + (index + 1) * 1000 + 1000, "pee": 1, "poo": 0}
-        for index in range(299)
-    ] + [{"uid": "tied-page", "type": "diaper_change", "startMillis": boundary,
-          "endMillis": boundary + 1000, "pee": 1, "poo": 0}]
-    MutableApi.rows[:] = [tied, *page]
+async def test_the_daily_re_list_catches_a_row_that_left_without_a_write(hass, monkeypatch):
+    """The once-a-day listing is the safety net for a row that vanishes silently."""
+    MutableApi.rows[:] = [dict(row) for row in ACTIVITIES]
     entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
+    coordinator = entry.runtime_data.coordinator
+    api = MutableApi.instances[-1]
+    assert api.listing_calls == [ADAM["uid"]]
 
-    MutableApi.rows[:] = page  # a full page that no longer shows "tied"
+    MutableApi.rows[:] = [row for row in MutableApi.rows if row["uid"] != "a2"]
+    await _refresh(entry, hass)
+    # Nothing announced the removal, so the incremental read cannot see it yet,
+    # and the daily listing does not run early.
+    assert [row["uid"] for row in coordinator.data.babies[ADAM["uid"]].activities] == [
+        "a1", "a2", "a3",
+    ]
+    assert api.listing_calls == [ADAM["uid"]]
+
+    coordinator.data.babies[ADAM["uid"]].log_listed_at -= timedelta(hours=25)
     await _refresh(entry, hass)
 
+    assert api.listing_calls == [ADAM["uid"], ADAM["uid"]]
+    assert [row["uid"] for row in coordinator.data.babies[ADAM["uid"]].activities] == ["a1", "a3"]
+
+
+async def test_rows_older_than_the_retention_window_are_not_held(hass, monkeypatch):
+    """The held log is bounded: the app's whole history is not kept in memory."""
+    MutableApi.rows[:] = with_svt(
+        [
+            {
+                "uid": "old",
+                "type": "bottle",
+                "startMillis": millis(9, 0) - 30 * 86_400_000,
+                "endMillis": millis(9, 15) - 30 * 86_400_000,
+                "amount": 100,
+                "amountUnit": "ml",
+            },
+            *ACTIVITIES,
+        ]
+    )
+    entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
+
     uids = [row["uid"] for row in entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities]
-    assert "tied" in uids
+    assert "old" not in uids
+    assert uids == ["a1", "a2", "a3"]
 
 
 async def test_bottle_volume_declares_its_daily_reset(hass, monkeypatch):
@@ -617,7 +683,7 @@ async def test_a_metadata_failure_keeps_the_activities_already_reconciled(hass, 
     baby = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
     baby.metadata_fetched_at = None
     MutableMetadataApi.metadata_broken = True
-    MutableApi.rows[:] = [row for row in MutableApi.rows if row["uid"] != "a2"]
+    soft_delete(MutableApi.rows, "a2")
     await _refresh(entry, hass)
 
     coordinator = entry.runtime_data.coordinator
@@ -687,11 +753,19 @@ async def test_a_failed_child_read_does_not_withhold_the_other_children(hass, mo
         broken = False
         rows: ClassVar[list[dict]] = ACTIVITIES
 
-        async def async_list_activities_since(self, session, baby_uid, since, limit=None):
+        async def async_list_actions(self, session, baby_uid):
             if self.broken and baby_uid == OREN["uid"]:
                 raise BabyDaybookConnectionError("Firestore is unhappy")
-            self.calls.append(("activities", baby_uid, since, limit))
+            self.listing_calls.append(baby_uid)
             return [dict(row) for row in self.rows]
+
+        async def async_list_actions_changed_since(self, session, baby_uid, since, limit=None):
+            if self.broken and baby_uid == OREN["uid"]:
+                raise BabyDaybookConnectionError("Firestore is unhappy")
+            self.changed_calls.append((baby_uid, since))
+            rows = [dict(row) for row in self.rows if row["svt"] > since]
+            self.changed_row_counts.append(len(rows))
+            return rows
 
     entry = await setup_entry(
         hass, monkeypatch, api_class=HalfBrokenRowsApi, **{CONF_BABIES: []}
@@ -699,11 +773,13 @@ async def test_a_failed_child_read_does_not_withhold_the_other_children(hass, mo
     assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
     assert hass.states.get("sensor.oren_bottle_volume_today").state == "150.0"
 
-    HalfBrokenRowsApi.rows = [
-        *ACTIVITIES,
-        {"uid": "a4", "type": "bottle", "startMillis": millis(12, 0), "endMillis": millis(12, 10),
-         "amount": 30, "amountUnit": "ml"},
-    ]
+    HalfBrokenRowsApi.rows = with_svt(
+        [
+            *ACTIVITIES,
+            {"uid": "a4", "type": "bottle", "startMillis": millis(12, 0), "endMillis": millis(12, 10),
+             "amount": 30, "amountUnit": "ml"},
+        ]
+    )
     HalfBrokenRowsApi.broken = True
     await _refresh(entry, hass)
 
@@ -825,6 +901,34 @@ async def test_a_denial_at_setup_serves_nothing_at_all(hass, monkeypatch):
     assert coordinator.last_update_success is True
     assert coordinator.data.babies == {}
     assert hass.states.get("sensor.adam_bottle_volume_today") is None
+    # The drop is not silent: a denial is a decision the account made, and it is
+    # reported instead of leaving the integration with nothing and no reason.
+    issue = ir.async_get(hass).issues[(DOMAIN, f"cannot_read_baby_{ADAM['uid']}")]
+    assert issue.translation_key == "cannot_read_baby"
+    assert issue.translation_placeholders["baby"] == ADAM["uid"]
+    assert issue.severity == ir.IssueSeverity.ERROR
+
+
+async def test_the_repair_issue_clears_when_the_baby_can_be_read_again(hass, monkeypatch):
+    """Recovering clears the report, so it does not outlive the denial."""
+
+    class DeniedUntilFixedApi(FakeApi):
+        denied = True
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.denied:
+                raise BabyDaybookPermissionError("no", status=403, code="PERMISSION_DENIED")
+            return await super().async_get_baby(session, baby_uid)
+
+    key = (DOMAIN, f"cannot_read_baby_{ADAM['uid']}")
+    entry = await setup_entry(hass, monkeypatch, api_class=DeniedUntilFixedApi)
+    assert key in ir.async_get(hass).issues
+
+    DeniedUntilFixedApi.denied = False
+    await _refresh(entry, hass)
+
+    assert key not in ir.async_get(hass).issues
+    assert hass.states.get("sensor.adam_bottle_volume_today").state == "150.0"
 
 
 async def test_a_denial_after_a_good_poll_stops_serving_the_cached_child(hass, monkeypatch):
@@ -1263,7 +1367,7 @@ async def test_a_proven_activity_removal_survives_a_later_authentication_failure
 
     # The app deletes the bottle, Adam's read proves it gone, and Oren's read
     # then needs a new session.
-    ReconcileThenAuthApi.rows[:] = [row for row in ReconcileThenAuthApi.rows if row["uid"] != "a2"]
+    soft_delete(ReconcileThenAuthApi.rows, "a2")
     ReconcileThenAuthApi.denied = True
     await _refresh(entry, hass)
 
@@ -1338,9 +1442,7 @@ async def test_a_reconciliation_survives_an_authentication_failure_in_the_same_b
 
     # The app deletes the bottle, Adam's activities prove it gone, and the
     # metadata read that follows needs a new session.
-    AuthOnMetadataApi.rows[:] = [
-        row for row in AuthOnMetadataApi.rows if row["uid"] != "a2"
-    ]
+    soft_delete(AuthOnMetadataApi.rows, "a2")
     AuthOnMetadataApi.denied_metadata = True
     await _refresh(entry, hass)
 
