@@ -15,6 +15,8 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.baby_daybook.api import (
+    ActionPage,
+    ActionPosition,
     BabyDaybookAuthError,
     BabyDaybookConnectionError,
     BabyDaybookPermissionError,
@@ -57,6 +59,39 @@ def millis(hour: int, minute: int) -> int:
 def _svt(millis_value: int) -> datetime:
     """A row's server write time, taken from its start so fixtures stay fixed."""
     return datetime.fromtimestamp(millis_value / 1000, tz=UTC)
+
+
+def _row_path(baby_uid: str, row: dict) -> str:
+    """Where a fixture row lives in the collection, as the client sees it."""
+    return f"babyData/babyUid_{baby_uid}/dailyActions/{row['uid']}"
+
+
+def _position_of(baby_uid: str, row: dict) -> ActionPosition:
+    return ActionPosition(svt=row["svt"], path=_row_path(baby_uid, row))
+
+
+def change_page(rows, baby_uid, since, position, limit=None):
+    """The client's incremental read, at fake scale.
+
+    The same two modes it has: a time anchor starts a walk, a position continues
+    one. A fake that only ever filters by time cannot show what a position buys —
+    rows a bulk rewrite shares one ``svt`` with would look like they arrive on
+    every poll, which is exactly the cost this models.
+    """
+    ordered = sorted(rows, key=lambda row: (row["svt"], _row_path(baby_uid, row)))
+    if position is not None:
+        wanted = [
+            row
+            for row in ordered
+            if (row["svt"], _row_path(baby_uid, row)) > (position.svt, position.path)
+        ]
+    else:
+        wanted = [row for row in ordered if row["svt"] > since]
+    page = wanted if limit is None else wanted[:limit]
+    return ActionPage(
+        [dict(row) for row in page],
+        _position_of(baby_uid, page[-1]) if page else position,
+    )
 
 
 def with_svt(rows: list[dict]) -> list[dict]:
@@ -109,7 +144,8 @@ class FakeApi:
 
     def __init__(self, *args, **kwargs):
         self.listing_calls: list[str] = []
-        self.changed_calls: list[tuple[str, datetime]] = []
+        self.changed_calls: list[tuple[str, datetime | None]] = []
+        self.changed_positions: list = []
         self.changed_row_counts: list[int] = []
         self.growth_calls = 0
         self.collection_calls = 0
@@ -134,11 +170,14 @@ class FakeApi:
         self.listing_calls.append(baby_uid)
         return [dict(row) for row in ACTIVITIES]
 
-    async def async_list_actions_changed_since(self, session, baby_uid, since, limit=None):
+    async def async_list_actions_changed_since(
+        self, session, baby_uid, since=None, *, position=None, limit=None
+    ):
         self.changed_calls.append((baby_uid, since))
-        rows = [dict(row) for row in ACTIVITIES if row["svt"] > since]
-        self.changed_row_counts.append(len(rows))
-        return rows
+        self.changed_positions.append(position)
+        page = change_page(ACTIVITIES, baby_uid, since, position, limit)
+        self.changed_row_counts.append(len(page.rows))
+        return page
 
     async def async_list_growth(self, session, baby_uid):
         self.growth_calls += 1
@@ -436,11 +475,14 @@ class MutableApi(FakeApi):
         self.listing_calls.append(baby_uid)
         return [dict(row) for row in self.rows]
 
-    async def async_list_actions_changed_since(self, session, baby_uid, since, limit=None):
+    async def async_list_actions_changed_since(
+        self, session, baby_uid, since=None, *, position=None, limit=None
+    ):
         self.changed_calls.append((baby_uid, since))
-        rows = [dict(row) for row in self.rows if row["svt"] > since]
-        self.changed_row_counts.append(len(rows))
-        return rows
+        self.changed_positions.append(position)
+        page = change_page(self.rows, baby_uid, since, position, limit)
+        self.changed_row_counts.append(len(page.rows))
+        return page
 
 
 async def _refresh(entry, hass):
@@ -769,13 +811,16 @@ async def test_a_failed_child_read_does_not_withhold_the_other_children(hass, mo
             self.listing_calls.append(baby_uid)
             return [dict(row) for row in self.rows]
 
-        async def async_list_actions_changed_since(self, session, baby_uid, since, limit=None):
+        async def async_list_actions_changed_since(
+            self, session, baby_uid, since=None, *, position=None, limit=None
+        ):
             if self.broken and baby_uid == OREN["uid"]:
                 raise BabyDaybookConnectionError("Firestore is unhappy")
             self.changed_calls.append((baby_uid, since))
-            rows = [dict(row) for row in self.rows if row["svt"] > since]
-            self.changed_row_counts.append(len(rows))
-            return rows
+            self.changed_positions.append(position)
+            page = change_page(self.rows, baby_uid, since, position, limit)
+            self.changed_row_counts.append(len(page.rows))
+            return page
 
     entry = await setup_entry(
         hass, monkeypatch, api_class=HalfBrokenRowsApi, **{CONF_BABIES: []}
@@ -1784,14 +1829,18 @@ async def test_an_empty_listing_leaves_a_cursor_that_does_not_follow_the_clock(h
 
         def __init__(self, *args, **kwargs):
             self.changed_calls: list[tuple[str, datetime]] = []
+            self.changed_positions: list = []
             self.rows: list[dict] = []
 
         async def async_list_actions(self, session, baby_uid):
             return [dict(row) for row in self.rows]
 
-        async def async_list_actions_changed_since(self, session, baby_uid, since, limit=None):
+        async def async_list_actions_changed_since(
+            self, session, baby_uid, since=None, *, position=None, limit=None
+        ):
             self.changed_calls.append((baby_uid, since))
-            return [dict(row) for row in self.rows if row["svt"] > since]
+            self.changed_positions.append(position)
+            return change_page(self.rows, baby_uid, since, position, limit)
 
     api = EmptyLogApi()
     coordinator = BabyDaybookCoordinator(
@@ -1821,3 +1870,46 @@ async def test_an_empty_listing_leaves_a_cursor_that_does_not_follow_the_clock(h
 
     assert api.changed_calls[-1][1] == listed_at - SVT_CURSOR_OVERLAP
     assert [row["uid"] for row in baby.activities] == ["late1"]
+
+
+async def test_a_bulk_rewrite_is_read_once_and_never_again(hass, monkeypatch):
+    """Rows that share one write time must not come back on every poll.
+
+    A bulk rewrite stamps thousands of rows within seconds of each other. Anchored
+    on the newest write time, every later poll re-reads all of them — at the
+    default interval that is millions of document reads a day — until some newer
+    write arrives, which on an idle account can be hours. The position the read
+    returns is what ends it.
+    """
+
+    # MutableApi reads its rows for both the listing and the increment, which is
+    # what lets one burst of writes land between two polls.
+    MutableApi.rows[:] = [dict(row) for row in ACTIVITIES]
+    entry = await setup_entry(hass, monkeypatch, api_class=MutableApi)
+    api = MutableApi.instances[-1]
+
+    # The app rewrites 320 rows in one burst, all stamped with the same write time.
+    rewritten = [
+        {
+            "uid": f"u{index:03d}",
+            "type": "bottle",
+            "startMillis": millis(9, 0),
+            "amount": 10,
+            "amountUnit": "ml",
+            "svt": after_everything_held(ACTIVITIES),
+        }
+        for index in range(320)
+    ]
+    MutableApi.rows[:] = [dict(row) for row in ACTIVITIES] + rewritten
+
+    await _refresh(entry, hass)
+    await _refresh(entry, hass)
+
+    # The burst is read once — with the one row that sits inside the ten-minute
+    # overlap the first increment starts from — and then not again at all.
+    assert api.changed_row_counts[0] == 321
+    assert api.changed_row_counts[1] == 0
+    assert api.changed_positions[0] is None
+    assert api.changed_positions[1] is not None
+    coordinator = entry.runtime_data.coordinator
+    assert len(coordinator.data.babies[ADAM["uid"]].activities) == len(ACTIVITIES) + 320

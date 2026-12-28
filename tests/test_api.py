@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 import pytest
 
 from custom_components.baby_daybook.api import (
+    ActionPosition,
     BabyDaybookApi,
     BabyDaybookApiError,
     BabyDaybookAuthError,
@@ -296,14 +297,17 @@ async def test_the_increment_is_drained_instead_of_stopping_at_one_page(monkeypa
     ]
     api, calls = _paging_api(monkeypatch, documents)
 
-    rows = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
+    page = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
 
-    assert [row["uid"] for row in rows] == [f"r{index}" for index in range(7)]
+    assert [row["uid"] for row in page.rows] == [f"r{index}" for index in range(7)]
     assert len(calls) == 3
     # The next page is asked for by cursor, never by position: an ``offset`` is
     # billed a read for every document it skips.
     assert "startAt" not in calls[0]
     assert "offset" not in calls[1]
+    # The filter is what pins rows that share a write time to every poll: a walk
+    # with a row to stand on asks by position only.
+    assert "where" in calls[0] and "where" not in calls[1]
     assert calls[1]["startAt"] == {
         "values": [
             {"timestampValue": "2026-12-28T06:02:00Z"},
@@ -322,9 +326,9 @@ async def test_rows_that_share_a_write_time_cross_a_page_by_name(monkeypatch):
     documents = [_activity_document(f"t{index}", "2026-12-28T06:00:00Z") for index in range(4)]
     api, calls = _paging_api(monkeypatch, documents)
 
-    rows = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
+    page = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
 
-    assert [row["uid"] for row in rows] == ["t0", "t1", "t2", "t3"]
+    assert [row["uid"] for row in page.rows] == ["t0", "t1", "t2", "t3"]
     assert len(calls) == 2
     assert calls[1]["startAt"]["values"][1]["referenceValue"].endswith("dailyActions/t2")
 
@@ -342,9 +346,9 @@ async def test_a_page_whose_last_row_has_no_write_time_is_not_continued(monkeypa
     ]
     api, calls = _paging_api(monkeypatch, documents)
 
-    rows = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
+    page = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
 
-    assert [row["uid"] for row in rows] == [f"a{index}" for index in range(6)]
+    assert [row["uid"] for row in page.rows] == [f"a{index}" for index in range(6)]
     assert len(calls) == 2
 
 
@@ -368,7 +372,41 @@ async def test_a_backend_that_repeats_a_page_ends_the_drain(monkeypatch):
     monkeypatch.setattr(api, "_request_json", _json)
     monkeypatch.setattr(api, "_auth_headers", _headers)
 
-    rows = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
+    page = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=3)
 
     assert calls == MAX_INCREMENT_PAGES
-    assert len(rows) == 3 * MAX_INCREMENT_PAGES
+    assert len(page.rows) == 3 * MAX_INCREMENT_PAGES
+
+
+async def test_a_walk_with_a_row_to_stand_on_does_not_reread_its_ties(monkeypatch):
+    """Standing on a row is what takes its ties out of the next read.
+
+    A time anchor brings back every row that shares the newest write time — on
+    every poll, for as long as nothing newer is written. The position returned
+    with the rows is the exact place the walk stopped, so the next read asks for
+    what comes after it and nothing else.
+    """
+    documents = [
+        _activity_document(f"t{index}", "2026-12-28T06:00:00Z") for index in range(4)
+    ]
+    api, calls = _paging_api(monkeypatch, documents)
+
+    first = await api.async_list_actions_changed_since(_Session(), "adam0001", SINCE, limit=4)
+
+    assert [row["uid"] for row in first.rows] == ["t0", "t1", "t2", "t3"]
+    assert first.position == ActionPosition(
+        svt=datetime(2026, 12, 28, 6, 0, tzinfo=UTC),
+        path="babyData/babyUid_adam0001/dailyActions/t3",
+    )
+
+    # Nothing was written since: standing on the last row reads nothing at all.
+    again = await api.async_list_actions_changed_since(
+        _Session(), "adam0001", position=first.position, limit=4
+    )
+
+    assert again.rows == []
+    # A read that found nothing leaves the walk exactly where it was, which is
+    # what makes a failed poll safe too.
+    assert again.position == first.position
+    assert "where" not in calls[-1]
+    assert calls[-1]["startAt"]["values"][1]["referenceValue"].endswith("dailyActions/t3")

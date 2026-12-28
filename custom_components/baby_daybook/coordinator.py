@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 from . import summary as summary_module
 from .activities import coerce_bool, coerce_int
 from .api import (
+    ActionPosition,
     BabyDaybookApi,
     BabyDaybookAuthError,
     BabyDaybookConnectionError,
@@ -55,13 +56,17 @@ class BabyData:
     teeth: list[dict[str, Any]] = field(default_factory=list)
     daily_notes: list[dict[str, Any]] = field(default_factory=list)
     # The log is loaded once per baby (``log_loaded``), by listing the
-    # collection, and followed from then on by ``last_svt``: the server timestamp
-    # of the newest row this coordinator has seen. ``log_listed_at`` is when that
-    # listing last ran, so it can run again daily as a safety net. ``None`` means
-    # "nothing seen yet", which only stays true until the first load finishes.
+    # collection, and followed from then on by ``last_svt`` — the server timestamp
+    # of the newest row this coordinator has seen — starting at ``read_position``:
+    # the place in the ``(svt, name)`` order the walk stopped at. A position, not
+    # a timestamp, is what stops rows a bulk rewrite shares one ``svt`` with from
+    # being read again on every poll. ``log_listed_at`` is when the listing last
+    # ran, so it can run again daily as a safety net. ``None`` means "nothing seen
+    # yet", which only stays true until the first load finishes.
     log_loaded: bool = False
     log_listed_at: datetime | None = None
     last_svt: datetime | None = None
+    read_position: ActionPosition | None = None
     metadata_fetched_at: datetime | None = None
     summary: BabySummary | None = None
     # Set while this baby's payload is held from an earlier poll because a read
@@ -132,6 +137,7 @@ def _carry_forward(previous: BabyData | None, uid: str) -> BabyData:
         log_loaded=previous.log_loaded,
         log_listed_at=previous.log_listed_at,
         last_svt=previous.last_svt,
+        read_position=previous.read_position,
         metadata_fetched_at=previous.metadata_fetched_at,
     )
 
@@ -442,15 +448,27 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             # that is simply not in it any more is not held either.
             held: dict[str, dict[str, Any]] = {}
         else:
-            # The fallback is the listing's own time, not this poll's: a listing
-            # that held nothing leaves no watermark, and reading "now" back ten
-            # minutes every poll would step over whatever was written between one
-            # poll and the next whenever a read fails for longer than the overlap.
-            # Fixed here means fixed until a read actually returns a row.
-            since = baby.last_svt or baby.log_listed_at or now
-            rows = await self.api.async_list_actions_changed_since(
-                self.session, baby.uid, since - SVT_CURSOR_OVERLAP
+            # With a position to stand on the walk continues from that exact row,
+            # and asks for nothing else: a time filter here is what would drag
+            # every row sharing the newest write time back into every poll.
+            # Without one — the first increment after a listing, or after a read
+            # that came back empty — the anchor is a time, and the listing's own
+            # time when the listing held nothing: reading "now" back ten minutes
+            # every poll would step over whatever was written between one poll and
+            # the next whenever a read fails for longer than the overlap.
+            position = baby.read_position
+            since = (
+                None
+                if position is not None
+                else (baby.last_svt or baby.log_listed_at or now) - SVT_CURSOR_OVERLAP
             )
+            page = await self.api.async_list_actions_changed_since(
+                self.session, baby.uid, since, position=position
+            )
+            rows = page.rows
+            # A read that returned nothing hands back the place it started from,
+            # so the walk is left exactly where it was.
+            baby.read_position = page.position
             # An increment only reports writes, so it merges into what is held.
             held = {str(row.get("uid")): row for row in baby.activities}
 
