@@ -65,9 +65,11 @@ MAX_POLL_INTERVAL: Final = 3600
 # last one of each kind, and the sleep prediction reads today's naps, so a bounded
 # window keeps a long-lived instance from growing with the account's history.
 ACTIVITY_RETENTION_DAYS: Final = 14
-# How far back the incremental cursor reaches. `svt` is stamped by Google's clock
-# while the cursor comes from this host's, so the two can disagree by seconds; the
-# overlap also brings back a row written in the same instant as the cursor.
+# How far back a walk that *starts* from a time reaches. `svt` is stamped by
+# Google's clock while the cursor comes from this host's, so the two can disagree
+# by seconds; the overlap also brings back a row written in the same instant as
+# the cursor. A walk that continues from a position needs no overlap: it stands
+# on the last row read, so rows sharing its write time are not read again.
 SVT_CURSOR_OVERLAP: Final = timedelta(minutes=10)
 # Firestore page size for `documents:runQuery` and for listing a collection.
 QUERY_PAGE_SIZE: Final = 300

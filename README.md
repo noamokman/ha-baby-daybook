@@ -139,8 +139,12 @@ query filtered *or* sorted on `startMillis` is refused outright. So the log is r
 
 * **At setup, and once a day after that**: one full listing of `dailyActions` per baby, page by page.
   That costs one read per row — ~8,000 for a two-year-old — *every day*, not once.
-* **Every poll (default 60 s)**: 1 read for the baby profile, plus one `runQuery` for the rows whose
-  `svt` moved since the newest one held — normally an empty answer, 0–2 rows.
+* **Every poll (default 60 s)**: 1 read for the baby profile, plus one `runQuery` for the rows written
+  after the row the last read stopped at — normally an empty answer, 0 rows. The position, not the
+  newest write time, is what the next poll asks from: a row that shares a write time with the last one
+  read is not asked for twice.
+* **A burst of writes** (a bulk edit in the app, or a restore that stamps many rows within seconds):
+  read once, one read per row; the walk then stands past the burst and the next poll reads nothing.
 * **Every 10 minutes**: growth / teething / daily notes are re-read (they change rarely).
 * Rows older than **14 days** are let go: the entities read today and the last of each kind, and the
   prediction reads today's naps, so a long-lived instance does not grow with the account's history.
