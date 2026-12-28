@@ -31,6 +31,10 @@ form that reads like it narrows it. Each baby becomes one Home Assistant device.
 session is revoked later, Home Assistant asks you to sign in again (reauth) rather than
 silently going stale.
 
+The integration itself runs on Home Assistant **2025.3 or newer** (see `hacs.json`), but it ships its
+icon in a local `brand/` folder — a mechanism Home Assistant added in **2026.3**. On 2025.3 through
+2026.2 everything works and Home Assistant shows its generic placeholder instead of the app icon.
+
 ## Entities
 
 One device per baby; entity ids are `…_<baby>_<sensor>`, e.g. `sensor.adam_next_nap_wake_up`.
