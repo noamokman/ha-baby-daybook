@@ -6,8 +6,10 @@ app itself uses:
 * Identity Toolkit for email/password sign-in and token refresh (with the
   ``X-Android-Package`` / ``X-Android-Cert`` headers — the API key refuses
   unidentified clients, and the failure looks like a plain 401/403);
-* the Firestore REST API for reads, using ``documents:runQuery`` so polling only
-  fetches rows newer than what we already have.
+* the Firestore REST API for reads. The log is listed once per baby and then
+  followed by ``svt`` (the server timestamp of the last write), because that is
+  the only field the backend still indexes on it; ``documents:runQuery`` carries
+  the incremental read.
 
 Only ``aiohttp`` (already a Home Assistant dependency) is used, and the client
 never logs tokens, emails, or payload bodies.
@@ -19,29 +21,74 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
 import aiohttp
 
+from .activities import coerce_int
 from .const import (
     ANDROID_CERTIFICATE_SHA1,
     ANDROID_PACKAGE_NAME,
-    COLLECTION_ACTIVITIES,
+    COLLECTION_ACTIONS,
     COLLECTION_GROWTH,
+    DOCUMENT_ROOT,
     FIREBASE_API_KEY,
     FIRESTORE_URL,
     IDENTITY_TOOLKIT_URL,
+    MAX_INCREMENT_PAGES,
     QUERY_PAGE_SIZE,
     SECURE_TOKEN_URL,
 )
-from .firestore import decode_baby, decode_document, field_filter_query
+from .firestore import (
+    decode_baby,
+    decode_document,
+    encode_value,
+    field_filter_query,
+    position_query,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 TIMEOUT = aiohttp.ClientTimeout(total=30)
 # The Firebase refresh token is valid for a long time; the ID token is not.
 _TOKEN_EXPIRY_SLACK = 60
+# The app prefixes baby uids with this inside Firestore.
+BABY_DOCUMENT_PREFIX = "babyUid_"
+
+
+@dataclass(frozen=True, slots=True)
+class ActionPosition:
+    """Where a walk of ``dailyActions`` stopped.
+
+    The two fields the query orders by: the row's ``svt`` and the row's document
+    path. Together they are an exact place in the collection, which is what makes
+    rows that share a write time readable once instead of once per poll.
+    """
+
+    svt: datetime
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class ActionPage:
+    """One incremental read: the rows, and where to carry on from.
+
+    ``position`` is the place of the last row read, or the place the read started
+    from when it returned nothing — so a caller stores it either way, and a read
+    that comes back empty leaves the walk exactly where it was.
+
+    ``exhausted`` says whether the walk reached the end of what matched. A walk
+    that stopped at the page cap, or on a row it could not page past, still has
+    rows to read: what it returned is real, but it is not the whole increment, and
+    the caller needs to know that before it calls its view of the log current.
+    """
+
+    rows: list[dict[str, Any]]
+    position: ActionPosition | None
+    exhausted: bool = True
 
 
 class BabyDaybookError(Exception):
@@ -88,14 +135,28 @@ def _android_headers(extra: Mapping[str, str] | None = None) -> dict[str, str]:
 
 def baby_document_id(baby_uid: str) -> str:
     """The app prefixes baby uids with ``babyUid_`` inside Firestore."""
-    return baby_uid if baby_uid.startswith("babyUid_") else f"babyUid_{baby_uid}"
+    return (
+        baby_uid if baby_uid.startswith(BABY_DOCUMENT_PREFIX) else f"{BABY_DOCUMENT_PREFIX}{baby_uid}"
+    )
+
+
+def baby_uid_from_document_id(document_id: str) -> str:
+    """The bare uid behind a ``babyUid_``-prefixed Firestore document id.
+
+    Membership links live under the prefix (``userData/<user>/acceptedInvites/babyUid_<uid>``,
+    and the created-baby links the same way) while the profiles, the config entry
+    and everything the coordinator matches against are keyed by the bare uid. The
+    prefix therefore has to come off exactly here: a membership uid left prefixed
+    matches no saved selection, and the account reads as having no babies at all.
+    """
+    return str(document_id).removeprefix(BABY_DOCUMENT_PREFIX)
 
 
 def baby_profile(document_id: str, data: Mapping[str, Any]) -> dict[str, Any]:
     """A Firestore baby document -> the integration's baby profile dict."""
     profile = decode_baby(dict(data))
     if not profile.get("uid"):
-        profile["uid"] = document_id.removeprefix("babyUid_")
+        profile["uid"] = baby_uid_from_document_id(document_id)
     return profile
 
 
@@ -409,7 +470,11 @@ class BabyDaybookApi:
             data = document.get("data") or {}
             if _truthy(data.get("deleted")):
                 continue
-            uid = data.get("babyUid") or document.get("id")
+            # A link document is named ``babyUid_<uid>`` and normally carries no
+            # ``babyUid`` field of its own, so the uid has to come off the
+            # document id — left prefixed it matches no saved selection, and the
+            # account reads as having none of its babies any more.
+            uid = baby_uid_from_document_id(data.get("babyUid") or document.get("id") or "")
             if uid and uid not in uids:
                 uids.append(uid)
         return uids
@@ -420,27 +485,115 @@ class BabyDaybookApi:
         babies = await asyncio.gather(*(self.async_get_baby(session, uid) for uid in uids))
         return [profile for profile in babies if profile is not None]
 
-    async def async_list_activities_since(
+    async def async_list_actions(self, session: BabyDaybookSession, baby_uid: str) -> list[dict[str, Any]]:
+        """Every logged record of one baby, oldest first.
+
+        A plain listing, not a query: ``dailyActions`` has no usable index on
+        ``startMillis`` any more — the backend refuses to filter or sort on it
+        (``400 ... requires a COLLECTION_DESC index``) — while listing a
+        collection needs no index at all. The coordinator does this once per
+        baby, at setup, and follows ``svt`` from then on.
+        """
+        parent = f"babyData/{baby_document_id(baby_uid)}"
+        documents = await self.async_list_collection(session, f"{parent}/{COLLECTION_ACTIONS}")
+        rows = [document["data"] for document in documents]
+        # Sorted through the same coercion the coordinator sorts held rows by:
+        # Firestore integers arrive as strings on some rows, and a key that mixes
+        # the two raises TypeError — which is not a read failure to any handler
+        # here, so the poll would repeat this listing for ever.
+        rows.sort(key=lambda row: coerce_int(row.get("startMillis"), 0))
+        return rows
+
+    async def async_list_actions_changed_since(
         self,
         session: BabyDaybookSession,
         baby_uid: str,
-        since_millis: int,
+        since: datetime | None = None,
         *,
+        position: ActionPosition | None = None,
         limit: int = QUERY_PAGE_SIZE,
-    ) -> list[dict[str, Any]]:
-        """Activities that started after ``since_millis``, newest first."""
+    ) -> ActionPage:
+        """Rows written after ``since``, or after ``position``, oldest write first.
+
+        ``svt`` is the server timestamp of a row's last write and the only field
+        the backend indexes here, which is what makes it usable as a sync cursor: an
+        edit, a correction and a soft delete all bump it, so those reach Home
+        Assistant instead of staying invisible behind a newer-than-the-newest-
+        startMillis query.
+
+        A time anchor is only for the start of a walk — nothing newer than ``since``
+        is asked for. Once there is a row to stand on, the walk continues from that
+        row's position and drops the time filter entirely: with the filter, every
+        row that shares the anchor's timestamp comes back on every single poll for
+        as long as nothing newer is written (a bulk rewrite stamps thousands of rows
+        within seconds), and the cursor can never move past them.
+
+        The whole result is paged through here. One page is not enough: a page can
+        be filled entirely with rows the caller already holds. A caller that stopped
+        at the first page would neither advance its cursor nor see the rows behind
+        them, and would get that same page for ever until the next daily listing.
+        The next page is asked for with a cursor on the last row read — a cursor
+        that skips documents by position (``offset``) is billed a read for every
+        document it skips — ordered by ``svt`` and then by the document name, so two
+        rows that share a write time cannot straddle a page boundary.
+        """
         parent = f"babyData/{baby_document_id(baby_uid)}"
-        query = field_filter_query(
-            COLLECTION_ACTIVITIES,
-            "startMillis",
-            "GREATER_THAN",
-            since_millis,
-            order_by="startMillis",
-            direction="DESCENDING",
-            limit=limit,
+        rows: list[dict[str, Any]] = []
+        query_position = position
+        read_position = position
+        # The loop is bounded, so a poll cannot spin on a backend that keeps
+        # answering with full pages: 40 pages is 12,000 rows, more than the whole
+        # collection of any account this was measured against (~4,400). Reaching
+        # it is not an error — what was read stands, and the position returned with
+        # it is what the next poll carries on from.
+        for _ in range(MAX_INCREMENT_PAGES):
+            query = (
+                position_query(
+                    COLLECTION_ACTIONS,
+                    order_by=("svt", "__name__"),
+                    start_after=_cursor_values(query_position),
+                    limit=limit,
+                )
+                if query_position is not None
+                else field_filter_query(
+                    COLLECTION_ACTIONS,
+                    "svt",
+                    "GREATER_THAN",
+                    since,
+                    order_by=("svt", "__name__"),
+                    direction="ASCENDING",
+                    limit=limit,
+                )
+            )
+            page = await self.async_run_query(session, parent, query)
+            rows.extend(row["data"] for row in page)
+            if page:
+                # The place to carry on from is the last row actually read, never
+                # the filter that started the walk: a read that ends on an empty
+                # page must not hand the caller back where it began.
+                last = _position_of(page[-1])
+                if last is not None:
+                    read_position = last
+            # A page that is not full is the end of the result: with a limit set,
+            # matching fewer documents is the only way this says "nothing left".
+            if len(page) < limit:
+                return ActionPage(rows, read_position)
+            query_position = _position_of(page[-1])
+            if query_position is None:
+                # A row with no readable write time or path cannot order the next
+                # page, and the row after it is not worth guessing at: what was read
+                # is returned with the position it reached, and the next poll asks
+                # again from there.
+                _LOGGER.debug(
+                    "Baby Daybook: the increment for %s has no position to page on",
+                    baby_uid,
+                )
+                return ActionPage(rows, read_position, exhausted=False)
+        _LOGGER.debug(
+            "Baby Daybook: the increment for %s did not reach the end of the result",
+            baby_uid,
         )
-        rows = await self.async_run_query(session, parent, query)
-        return [row["data"] for row in rows]
+        return ActionPage(rows, read_position, exhausted=False)
 
     async def async_list_growth(self, session: BabyDaybookSession, baby_uid: str) -> list[dict[str, Any]]:
         """Growth measurements, newest first.
@@ -452,8 +605,32 @@ class BabyDaybookApi:
         parent = f"babyData/{baby_document_id(baby_uid)}"
         documents = await self.async_list_collection(session, f"{parent}/{COLLECTION_GROWTH}")
         rows = [document["data"] for document in documents]
-        rows.sort(key=lambda row: row.get("dateMillis") or 0, reverse=True)
+        # Coerced for the same reason the log is: a date that arrives as a string
+        # would raise out of the listing rather than sort.
+        rows.sort(key=lambda row: coerce_int(row.get("dateMillis"), 0), reverse=True)
         return rows
+
+
+def _position_of(row: Mapping[str, Any]) -> ActionPosition | None:
+    """Where ``row`` stands in the ``(svt, __name__)`` order, or ``None``.
+
+    ``None`` when the row carries no readable write time or no path: there is
+    nothing to order a next page by, and a page built on a guess is worse than
+    not asking for one.
+    """
+    stamp = (row.get("data") or {}).get("svt")
+    path = row.get("path")
+    if not isinstance(stamp, datetime) or not path:
+        return None
+    return ActionPosition(svt=stamp, path=str(path))
+
+
+def _cursor_values(position: ActionPosition) -> list[dict[str, Any]]:
+    """The encoded ``startAt`` values for a position: its ``svt`` and its document."""
+    return [
+        encode_value(position.svt),
+        {"referenceValue": f"{DOCUMENT_ROOT}/{position.path}"},
+    ]
 
 
 def _truthy(value: Any) -> bool:
@@ -483,7 +660,14 @@ def _auth_message(err: BabyDaybookApiError) -> str:
     if "EMAIL_NOT_FOUND" in text:
         return "No Baby Daybook account exists for that email address"
     if "INVALID_PASSWORD" in text or "INVALID_LOGIN_CREDENTIALS" in text:
-        return "Incorrect email or password"
+        # The usual cause is not a typo: an account created with Google, Facebook
+        # or Apple sign-in has no password at all, so the sign-in is refused until
+        # one is set — which the app offers as "e-mail me a link to set a password".
+        return (
+            "Incorrect email or password. An account that signs in with Google, "
+            "Facebook or Apple has no password yet — set one from the app's sign-in "
+            'screen ("e-mail me a link to set a password") and use it here.'
+        )
     if "TOO_MANY_ATTEMPTS_TRY_LATER" in text:
         return "Too many sign-in attempts; try again later"
     if "USER_DISABLED" in text:
@@ -510,4 +694,5 @@ __all__ = [
     "BabyDaybookSession",
     "account_email_redacted",
     "baby_document_id",
+    "baby_uid_from_document_id",
 ]

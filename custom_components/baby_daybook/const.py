@@ -34,6 +34,10 @@ FIRESTORE_URL: Final = (
     f"https://firestore.googleapis.com/v1/projects/{FIREBASE_PROJECT_ID}"
     "/databases/(default)/documents"
 )
+# The same root as it appears inside the API's own values: a query cursor that
+# names a document (the ``__name__`` tie-breaker) carries it as a
+# ``referenceValue``, and that value is the document's full path, not a URL.
+DOCUMENT_ROOT: Final = f"projects/{FIREBASE_PROJECT_ID}/databases/(default)/documents"
 
 CONF_EMAIL: Final = "email"
 CONF_PASSWORD: Final = "password"
@@ -50,17 +54,35 @@ DEFAULT_POLL_INTERVAL: Final = 60
 MIN_POLL_INTERVAL: Final = 30
 MAX_POLL_INTERVAL: Final = 3600
 
-# Backfill window fetched once at setup.
-BACKFILL_DAYS: Final = 7
-# Every poll re-reads the activities that started within this window, on top of
-# anything newer. The backend can only be filtered on `startMillis` (there is no
-# modification-time cursor), so a row edited or deleted in the app after it was
-# first fetched stays invisible to a "newer than the newest row we hold" query.
-# 48 hours is long enough to cover a correction to any entry of the current day
-# and the night before it.
-RECONCILE_WINDOW: Final = timedelta(hours=48)
-# Firestore page size for `documents:runQuery` (the REST maximum is 1000).
+# The log is read once per baby (by listing the collection) and followed after
+# that by `svt`, the server timestamp of the last write. The other two handles
+# this integration used are gone server-side: a query filtered or sorted on
+# `startMillis` answers 400 "requires a COLLECTION_DESC index", and the older
+# `activities` collection is denied to every client — the app's own records are
+# in `dailyActions`.
+#
+# How much of that log is held in memory. The entities read today's rows and the
+# last one of each kind, and the sleep prediction reads today's naps, so a bounded
+# window keeps a long-lived instance from growing with the account's history.
+ACTIVITY_RETENTION_DAYS: Final = 14
+# How far back a walk that *starts* from a time reaches. `svt` is stamped by
+# Google's clock while the cursor comes from this host's, so the two can disagree
+# by seconds; the overlap also brings back a row written in the same instant as
+# the cursor. A walk that continues from a position needs no overlap: it stands
+# on the last row read, so rows sharing its write time are not read again.
+SVT_CURSOR_OVERLAP: Final = timedelta(minutes=10)
+# Firestore page size for `documents:runQuery` and for listing a collection.
 QUERY_PAGE_SIZE: Final = 300
+# How many pages one incremental read may drain before returning what it has. The
+# bound is a stop for a backend that keeps answering with full pages, not a budget:
+# 40 pages is 12,000 rows, more than the whole collection of any account measured.
+# Hitting it is not an error — the cursor moves to what was read, and the next poll
+# carries on from there.
+MAX_INCREMENT_PAGES: Final = 40
+# The log is listed again this often, as a safety net: a `svt` poll sees an edit,
+# a correction and a soft delete, but not a row that disappears from the
+# collection without one.
+LOG_RELIST_INTERVAL: Final = timedelta(hours=24)
 
 # The app's own type ids we surface as dedicated entities.
 TYPE_SLEEPING: Final = "sleeping"
@@ -89,7 +111,10 @@ TIMED_TYPES: Final = frozenset(
     }
 )
 
-COLLECTION_ACTIVITIES: Final = "activities"
+# The app's log collection. An `activities` collection still exists in the
+# project, but it is denied to every client — including the one the app itself
+# signs in with — and the app no longer writes there.
+COLLECTION_ACTIONS: Final = "dailyActions"
 COLLECTION_GROWTH: Final = "growth"
 COLLECTION_TEETHING: Final = "teething"
 COLLECTION_DAILY_NOTES: Final = "dailyNotes"

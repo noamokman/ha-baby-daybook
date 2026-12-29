@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Baby Daybook account",
-        "description": "Sign in with the same email and password you use in the Baby Daybook app. Only a refresh token is stored — never your password.",
+        "description": "Sign in with the same email and password you use in the Baby Daybook app. Only a refresh token is stored — never your password. If you sign in to the app with Google, Facebook or Apple instead of an email and password, that account has no password yet: choose \"e-mail me a link to set a password\" on the app's sign-in screen (or use \"Forgot password\"), set one, and come back here with it. Setting a password adds it to the same account — Google sign-in in the app keeps working.",
         "data": {
           "email": "Email",
           "password": "Password"
@@ -19,7 +19,7 @@
       },
       "reauth_confirm": {
         "title": "Sign in again",
-        "description": "The stored Baby Daybook session for {email} is no longer valid. Enter the password to reconnect. Your password is not stored.",
+        "description": "The stored Baby Daybook session for {email} is no longer valid. Enter the password to reconnect. Your password is not stored. If this account signs in to the app with Google, Facebook or Apple, use \"e-mail me a link to set a password\" on the app's sign-in screen first.",
         "data": {
           "email": "Email",
           "password": "Password"
@@ -27,7 +27,7 @@
       }
     },
     "error": {
-      "invalid_auth": "Incorrect email or password.",
+      "invalid_auth": "Incorrect email or password. If you sign in to the Baby Daybook app with Google, Facebook or Apple, that account has no password yet: choose \"e-mail me a link to set a password\" on the app's sign-in screen, set one, and enter it here (setting it does not change how you sign in to the app).",
       "cannot_connect": "Could not reach the Baby Daybook service. Try again.",
       "no_babies": "This account has no babies in Baby Daybook yet.",
       "unknown": "Unexpected error.",
@@ -54,6 +54,12 @@
     },
     "error": {
       "select_at_least_one": "Pick at least one baby, or turn on \"Follow every baby\"."
+    }
+  },
+  "issues": {
+    "cannot_read_baby": {
+      "title": "Baby Daybook cannot read {baby}",
+      "description": "Home Assistant is signed in to this account but has no permission to read {baby}'s recorded events ({error}). That is a decision on the Baby Daybook side, so retrying does not change it: check in the app that this account is still invited to {baby} and may log for them, then reload the integration. If {baby} is no longer on the account, drop it from this integration's options — and if that cannot be done (it is the only baby this integration follows, so the options cannot be left empty, or the account's babies cannot be listed while the denial lasts), remove the integration and add it again for the babies that are left."
     }
   },
   "entity": {

@@ -78,7 +78,8 @@ async def async_get_config_entry_diagnostics(
                 "baby_uid": uid,
                 "profile": baby.profile,
                 "activity_count": len(baby.activities),
-                "last_seen_millis": baby.last_seen_millis,
+                "log_loaded": baby.log_loaded,
+                "last_svt": baby.last_svt.isoformat() if baby.last_svt else None,
                 "metadata_fetched_at": baby.metadata_fetched_at.isoformat()
                 if baby.metadata_fetched_at
                 else None,

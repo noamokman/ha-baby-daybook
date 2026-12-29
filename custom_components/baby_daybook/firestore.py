@@ -15,6 +15,7 @@ build query filters (the write path is a later phase).
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -169,26 +170,85 @@ def field_filter_query(
     op: str,
     value: Any,
     *,
-    order_by: str | None = None,
+    order_by: str | Sequence[str] | None = None,
     direction: str = "DESCENDING",
     limit: int | None = None,
+    start_after: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build the ``structuredQuery`` for ``documents:runQuery``.
 
     ``op`` is one of the Firestore operator names, e.g. ``GREATER_THAN``.
+    ``order_by`` takes one field or several, which is how a query that pages by
+    ``start_after`` keeps a total order at a page boundary: every Firestore index
+    carries ``__name__`` as its last field, so naming it does not cost an index.
+    ``start_after`` is the cursor, already encoded, because a cursor value that
+    names a document is a ``referenceValue`` and not a string. It is sent as
+    ``startAt`` with ``before: false``: the REST query has no ``startAfter``
+    field, and an exclusive ``startAt`` is what the client libraries call
+    ``start_after``.
     """
-    query: dict[str, Any] = {
-        "from": [{"collectionId": collection_id}],
-        "where": {
+    return _query(
+        collection_id,
+        where={
             "fieldFilter": {
                 "field": {"fieldPath": field_path},
                 "op": op,
                 "value": encode_value(value),
             }
         },
-    }
+        order_by=order_by,
+        direction=direction,
+        limit=limit,
+        start_after=start_after,
+    )
+
+
+def position_query(
+    collection_id: str,
+    *,
+    order_by: str | Sequence[str],
+    start_after: Sequence[dict[str, Any]],
+    direction: str = "ASCENDING",
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Build the ``structuredQuery`` that walks a collection from where it stopped.
+
+    No ``where`` at all: the ordering plus the cursor is the whole query. That is
+    the point — a filter on the field being ordered by is exactly what pins every
+    row that shares the filter's value to every read for as long as nothing newer
+    arrives, which is the cost of "everything after time T" and not of "everything
+    after this row".
+    """
+    return _query(
+        collection_id,
+        where=None,
+        order_by=order_by,
+        direction=direction,
+        limit=limit,
+        start_after=start_after,
+    )
+
+
+def _query(
+    collection_id: str,
+    *,
+    where: Mapping[str, Any] | None,
+    order_by: str | Sequence[str] | None,
+    direction: str,
+    limit: int | None,
+    start_after: Sequence[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Assemble one ``structuredQuery`` from its parts."""
+    query: dict[str, Any] = {"from": [{"collectionId": collection_id}]}
+    if where is not None:
+        query["where"] = where
     if order_by is not None:
-        query["orderBy"] = [{"field": {"fieldPath": order_by}, "direction": direction}]
+        fields = [order_by] if isinstance(order_by, str) else list(order_by)
+        query["orderBy"] = [
+            {"field": {"fieldPath": field}, "direction": direction} for field in fields
+        ]
+    if start_after is not None:
+        query["startAt"] = {"values": list(start_after), "before": False}
     if limit is not None:
         query["limit"] = limit
     return {"structuredQuery": query}
