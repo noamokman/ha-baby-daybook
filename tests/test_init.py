@@ -2054,11 +2054,30 @@ async def test_a_consecutive_capped_read_keeps_the_hold_it_started(hass, monkeyp
             return clock["now"]
 
     class CappedApi(FakeApi):
+        """One new row and a fresh position per page, always saying it stopped at
+        the cap — so the continuation the coordinator stores is visibly its own."""
+
+        positions: ClassVar[list] = []
+        returned: ClassVar[list] = []
+
         async def async_list_actions_changed_since(
             self, session, baby_uid, since=None, *, position=None, limit=QUERY_PAGE_SIZE
         ):
-            self.changed_row_counts.append(0)
-            return ActionPage([], position, exhausted=False)
+            CappedApi.positions.append(position)
+            index = len(CappedApi.positions)
+            started = int((clock["now"] - timedelta(minutes=index)).timestamp() * 1000)
+            row = {
+                "uid": f"capped{index}",
+                "type": "bottle",
+                "startMillis": started,
+                "endMillis": started + 10 * 60 * 1000,
+                "amount": 100,
+                "amountUnit": "ml",
+                "svt": clock["now"] - timedelta(minutes=index),
+            }
+            page = ActionPage([row], _position_of(baby_uid, row), exhausted=False)
+            CappedApi.returned.append(page.position)
+            return page
 
     monkeypatch.setattr("custom_components.baby_daybook.coordinator.dt_util", FrozenClock)
     entry = await setup_entry(hass, monkeypatch, api_class=CappedApi)
@@ -2074,6 +2093,11 @@ async def test_a_consecutive_capped_read_keeps_the_hold_it_started(hass, monkeyp
 
     assert held.stale_since == first, "the hold restarted instead of ageing"
     assert held.stale_since != clock["now"]
+    # The walk continued from the position the first capped read stopped at, not
+    # from the time anchor: dropping `read_position` would restart it from `None`.
+    assert CappedApi.positions[0] is None
+    assert CappedApi.positions[1] == CappedApi.returned[0]
+    assert CappedApi.positions[1] is not None
 
 
 async def test_a_held_payload_still_loses_rows_that_age_out(hass, monkeypatch):
@@ -2184,3 +2208,60 @@ async def test_the_recovery_payload_after_an_auth_error_is_trimmed_too(hass, mon
 
     recovered = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
     assert "aged" not in {str(row.get("uid")) for row in recovered.activities}
+
+
+async def test_a_failed_membership_read_leaves_a_trimmed_payload(hass, monkeypatch):
+    """The other early exit: discovery itself fails, so no per-baby path runs.
+
+    The poll keeps the previous payload — and a diagnostics download exports it as
+    it stands — so the retention window has to be applied on this path too.
+    """
+    clock = {"now": NOW}
+
+    class FrozenClock:
+        DEFAULT_TIME_ZONE = dt_util.DEFAULT_TIME_ZONE
+
+        @staticmethod
+        def now() -> datetime:
+            return clock["now"]
+
+    class OfflineApi(MutableApi):
+        offline = False
+
+        async def async_list_baby_uids(self, session):
+            if self.offline:
+                raise BabyDaybookConnectionError("offline")
+            return await super().async_list_baby_uids(session)
+
+    old_start = int((clock["now"] - timedelta(days=13)).timestamp() * 1000)
+    MutableApi.rows[:] = with_svt(
+        [
+            *[dict(row) for row in ACTIVITIES],
+            {
+                "uid": "aged",
+                "type": "bottle",
+                "startMillis": old_start,
+                "endMillis": old_start + 15 * 60 * 1000,
+                "amount": 120,
+                "amountUnit": "ml",
+            },
+        ]
+    )
+
+    monkeypatch.setattr("custom_components.baby_daybook.coordinator.dt_util", FrozenClock)
+    entry = await setup_entry(hass, monkeypatch, api_class=OfflineApi)
+    api = FakeApi.instances[-1]
+    assert "aged" in {
+        str(row.get("uid"))
+        for row in entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities
+    }
+
+    clock["now"] = clock["now"] + timedelta(days=3)
+    api.offline = True
+    await _refresh(entry, hass)
+
+    payload = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
+    assert "aged" not in {str(row.get("uid")) for row in payload.activities}
+    # The failure still propagates: the poll reports it and the entities go
+    # unavailable, which is what tells the operator the payload is not current.
+    assert entry.runtime_data.coordinator.last_update_success is False

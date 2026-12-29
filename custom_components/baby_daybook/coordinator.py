@@ -226,7 +226,17 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         # Membership discovery first, so the saved selection decides which
         # profiles are read: a profile that cannot be fetched is a per-baby
         # problem and must not take the whole poll down with it.
-        members = await self.api.async_list_baby_uids(self.session)
+        try:
+            members = await self.api.async_list_baby_uids(self.session)
+        except BabyDaybookError:
+            # A failed poll leaves the previous payload in place, and a diagnostics
+            # download still exports it — so the window applies here too: without
+            # this, a row that ages out during an outage of the membership read
+            # stays in that payload for as long as the outage lasts. Nothing else
+            # about the failure changes: the error propagates as it did, and the
+            # payload keeps its summary and its marker.
+            self._trim_held(now)
+            raise
         previous = self.data.babies if self.data else {}
 
         # Discovery is the account's answer about who is there, so the poll has to
@@ -411,6 +421,22 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         self._clear_cannot_read(uid)
 
         return _BabyOutcome(baby=self._summarize(baby, now, tz))
+
+    def _trim_held(self, now: datetime) -> None:
+        """Apply the retention window to the payload a failed poll leaves in place.
+
+        The window is a promise about what is published, and this payload keeps
+        being published: entities report the update as failed, while a diagnostics
+        download exports it as it stands.
+        """
+        if self.data is None:
+            return
+        self.data = BabyDaybookData(
+            babies={
+                uid: replace(baby, activities=_within_retention(baby.activities, now))
+                for uid, baby in self.data.babies.items()
+            }
+        )
 
     def _cannot_read_issue_id(self, uid: str) -> str:
         return cannot_read_issue_id(self.session.user_id, uid)
