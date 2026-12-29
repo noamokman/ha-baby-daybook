@@ -1967,15 +1967,15 @@ async def test_a_repair_notice_clears_even_when_no_baby_can_be_read(hass, monkey
     class DeniedThenBrokenApi(FakeApi):
         babies: ClassVar[list[dict]] = [dict(ADAM), dict(OREN)]
         unreadable = False
+        auth_failures = 0
 
         async def async_get_baby(self, session, baby_uid):
-            if not self.unreadable:
-                if baby_uid == ADAM["uid"]:
-                    raise BabyDaybookPermissionError(
-                        "no", status=403, code="PERMISSION_DENIED"
-                    )
-                return await super().async_get_baby(session, baby_uid)
-            raise BabyDaybookAuthError("the session was revoked", code="UNAUTHENTICATED")
+            if self.unreadable:
+                DeniedThenBrokenApi.auth_failures += 1
+                raise BabyDaybookAuthError("the session was revoked", code="UNAUTHENTICATED")
+            if baby_uid == ADAM["uid"]:
+                raise BabyDaybookPermissionError("no", status=403, code="PERMISSION_DENIED")
+            return await super().async_get_baby(session, baby_uid)
 
     entry = await setup_entry(
         hass, monkeypatch, api_class=DeniedThenBrokenApi, babies=[ADAM["uid"], OREN["uid"]]
@@ -1984,13 +1984,15 @@ async def test_a_repair_notice_clears_even_when_no_baby_can_be_read(hass, monkey
     assert adam_notice in ir.async_get(hass).issues
 
     # Adam is dropped from the selection, and now nothing that remains can be read.
-    api = FakeApi.instances[-1]
-    api.unreadable = True
+    # The flag goes on the class, not the instance: the selection update reloads the
+    # entry, and setup builds a fresh api that carries the class's own state.
+    DeniedThenBrokenApi.unreadable = True
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, CONF_BABIES: [OREN["uid"]]}
     )
     await hass.async_block_till_done()
 
+    assert DeniedThenBrokenApi.auth_failures >= 1, "the reloaded poll never reached the auth error"
     assert adam_notice not in ir.async_get(hass).issues
 
 
@@ -2033,3 +2035,152 @@ async def test_a_capped_increment_is_not_published_as_current(hass, monkeypatch)
 
     baby = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
     assert baby.stale_since is None
+
+
+async def test_a_consecutive_capped_read_keeps_the_hold_it_started(hass, monkeypatch):
+    """What a held payload reports is how long it has been held.
+
+    A second capped poll must not restart that clock: the rows have been held,
+    incomplete, since the first one, and only a read that reaches the end of the
+    log makes the payload current again.
+    """
+    clock = {"now": NOW}
+
+    class FrozenClock:
+        DEFAULT_TIME_ZONE = dt_util.DEFAULT_TIME_ZONE
+
+        @staticmethod
+        def now() -> datetime:
+            return clock["now"]
+
+    class CappedApi(FakeApi):
+        async def async_list_actions_changed_since(
+            self, session, baby_uid, since=None, *, position=None, limit=QUERY_PAGE_SIZE
+        ):
+            self.changed_row_counts.append(0)
+            return ActionPage([], position, exhausted=False)
+
+    monkeypatch.setattr("custom_components.baby_daybook.coordinator.dt_util", FrozenClock)
+    entry = await setup_entry(hass, monkeypatch, api_class=CappedApi)
+
+    clock["now"] = clock["now"] + timedelta(minutes=1)
+    await _refresh(entry, hass)
+    first = entry.runtime_data.coordinator.data.babies[ADAM["uid"]].stale_since
+    assert first is not None
+
+    clock["now"] = clock["now"] + timedelta(minutes=1)
+    await _refresh(entry, hass)
+    held = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
+
+    assert held.stale_since == first, "the hold restarted instead of ageing"
+    assert held.stale_since != clock["now"]
+
+
+async def test_a_held_payload_still_loses_rows_that_age_out(hass, monkeypatch):
+    """The 14-day window is a promise about what is published.
+
+    Through an outage the held payload is the only one served — and the only one a
+    diagnostics download shows — so a row that ages out during it has to leave.
+    """
+    clock = {"now": NOW}
+
+    class FrozenClock:
+        DEFAULT_TIME_ZONE = dt_util.DEFAULT_TIME_ZONE
+
+        @staticmethod
+        def now() -> datetime:
+            return clock["now"]
+
+    class AgingApi(MutableApi):
+        failing = False
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.failing:
+                raise BabyDaybookConnectionError("offline")
+            return await super().async_get_baby(session, baby_uid)
+
+    old_start = int((clock["now"] - timedelta(days=13)).timestamp() * 1000)
+    MutableApi.rows[:] = with_svt(
+        [
+            *[dict(row) for row in ACTIVITIES],
+            {
+                "uid": "aged",
+                "type": "bottle",
+                "startMillis": old_start,
+                "endMillis": old_start + 15 * 60 * 1000,
+                "amount": 120,
+                "amountUnit": "ml",
+            },
+        ]
+    )
+
+    monkeypatch.setattr("custom_components.baby_daybook.coordinator.dt_util", FrozenClock)
+    entry = await setup_entry(hass, monkeypatch, api_class=AgingApi)
+    api = FakeApi.instances[-1]
+    held = entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities
+    assert "aged" in {str(row.get("uid")) for row in held}
+
+    # Three days pass with every read failing: the row is now outside the window,
+    # and the payload served is the previous one.
+    clock["now"] = clock["now"] + timedelta(days=3)
+    api.failing = True
+    await _refresh(entry, hass)
+
+    baby = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
+    assert baby.stale_since is not None
+    assert "aged" not in {str(row.get("uid")) for row in baby.activities}
+
+
+async def test_the_recovery_payload_after_an_auth_error_is_trimmed_too(hass, monkeypatch):
+    """The other place a held payload is rebuilt: the auth-recovery path.
+
+    It commits the previous payload before reauthentication starts, so the window
+    applies there as well — that payload is what the entities keep serving until
+    the flow finishes.
+    """
+    clock = {"now": NOW}
+
+    class FrozenClock:
+        DEFAULT_TIME_ZONE = dt_util.DEFAULT_TIME_ZONE
+
+        @staticmethod
+        def now() -> datetime:
+            return clock["now"]
+
+    class RevokedApi(MutableApi):
+        revoked = False
+
+        async def async_get_baby(self, session, baby_uid):
+            if self.revoked:
+                raise BabyDaybookAuthError("the session was revoked", code="UNAUTHENTICATED")
+            return await super().async_get_baby(session, baby_uid)
+
+    old_start = int((clock["now"] - timedelta(days=13)).timestamp() * 1000)
+    MutableApi.rows[:] = with_svt(
+        [
+            *[dict(row) for row in ACTIVITIES],
+            {
+                "uid": "aged",
+                "type": "bottle",
+                "startMillis": old_start,
+                "endMillis": old_start + 15 * 60 * 1000,
+                "amount": 120,
+                "amountUnit": "ml",
+            },
+        ]
+    )
+
+    monkeypatch.setattr("custom_components.baby_daybook.coordinator.dt_util", FrozenClock)
+    entry = await setup_entry(hass, monkeypatch, api_class=RevokedApi)
+    api = FakeApi.instances[-1]
+    assert "aged" in {
+        str(row.get("uid"))
+        for row in entry.runtime_data.coordinator.data.babies[ADAM["uid"]].activities
+    }
+
+    clock["now"] = clock["now"] + timedelta(days=3)
+    api.revoked = True
+    await _refresh(entry, hass)
+
+    recovered = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
+    assert "aged" not in {str(row.get("uid")) for row in recovered.activities}

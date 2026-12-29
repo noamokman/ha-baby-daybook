@@ -101,6 +101,20 @@ class BabyDaybookData:
         return self.babies.get(uid)
 
 
+def _within_retention(rows: Iterable[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
+    """The last ``ACTIVITY_RETENTION_DAYS`` of the log, oldest first.
+
+    Applied wherever a payload is published, not only where it is read: a held
+    payload served through an outage ages past the window the README promises, and
+    the authentication-recovery payload is built from exactly those held rows.
+    """
+    cutoff = int((now - timedelta(days=ACTIVITY_RETENTION_DAYS)).timestamp() * 1000)
+    return sorted(
+        (row for row in rows if (coerce_int(row.get("startMillis"), 0) or 0) >= cutoff),
+        key=lambda row: coerce_int(row.get("startMillis"), 0) or 0,
+    )
+
+
 def cannot_read_issue_prefix(user_id: str) -> str:
     """The part of a repair notice's id that says which account's notice it is."""
     return f"cannot_read_baby_{user_id}_"
@@ -264,7 +278,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 # wins over the previous payload, or the rows it has just proven
                 # deleted would come back.
                 recovered = {
-                    known: baby
+                    known: replace(baby, activities=_within_retention(baby.activities, now))
                     for known, baby in previous.items()
                     if known not in gone
                 }
@@ -334,7 +348,16 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 _LOGGER.debug("Baby Daybook: skipping %s, could not be read: %s", uid, err)
                 return _BabyOutcome(failure=err)
             _LOGGER.debug("Baby Daybook: keeping the last good payload for %s: %s", uid, err)
-            return _BabyOutcome(baby=replace(held, stale_since=held.stale_since or now))
+            # The retention window is a promise about what is published, so it
+            # applies to a held payload too: through a long outage these rows are
+            # the only ones served, and they age out just the same.
+            return _BabyOutcome(
+                baby=replace(
+                    held,
+                    activities=_within_retention(held.activities, now),
+                    stale_since=held.stale_since or now,
+                )
+            )
 
         # Growth, teething and daily notes are a cache with their own refresh
         # interval, so a failure here must not throw away the activities this poll
@@ -379,7 +402,12 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 uid,
                 MAX_INCREMENT_PAGES,
             )
-            baby.stale_since = baby.stale_since or now
+            # From the previous payload rather than this poll's ``baby``: the
+            # metadata step above clears ``baby.stale_since`` when it succeeds, so
+            # reading it here would restart the hold on every consecutive capped
+            # poll. What the attribute reports is how long the payload has been
+            # held, which is the first cap's clock.
+            baby.stale_since = (held.stale_since if held is not None else None) or now
         self._clear_cannot_read(uid)
 
         return _BabyOutcome(baby=self._summarize(baby, now, tz))
@@ -527,11 +555,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 continue
             held[key] = row
 
-        cutoff = int((now - timedelta(days=ACTIVITY_RETENTION_DAYS)).timestamp() * 1000)
-        baby.activities = sorted(
-            (row for row in held.values() if (coerce_int(row.get("startMillis"), 0) or 0) >= cutoff),
-            key=lambda row: coerce_int(row.get("startMillis"), 0) or 0,
-        )
+        baby.activities = _within_retention(held.values(), now)
         return followed
 
     async def _async_refresh_metadata(self, baby: BabyData, now: datetime) -> None:
