@@ -144,6 +144,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
             hass,
             api=api,
             session=session,
+            websession=websession,
+            entry=entry,
             baby_uids=list(entry.data.get(CONF_BABIES, [])),
             all_babies=bool(entry.data.get(CONF_ALL_BABIES, False)),
             nap_count_override=options.get(CONF_NAP_COUNT),
@@ -188,7 +190,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
 
 async def async_unload_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
     """Unload a config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        # The streams are background tasks of this entry; nothing else stops them.
+        await entry.runtime_data.coordinator.async_shutdown()
+    return unloaded
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> None:

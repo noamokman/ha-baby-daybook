@@ -102,9 +102,9 @@ latest reading from the last good one instead of trusting both.
 
 A baby the account stops listing, or that the app no longer lets the account read, is a
 decision a retry cannot change: it is dropped rather than held, and its entities become
-`unavailable`. Either way it comes back on its own — a later poll that lists him again, or lets
+`unavailable`. Either way it comes back on its own — a later reconcile that lists him again, or lets
 the account read him again, is enough — so a reinstated baby needs no reload. Narrowing the selection in *Configure* reaches
-the dropped babies the same way, without waiting for a poll — and it is committed even if the
+the dropped babies the same way, without waiting for a reconcile — and it is committed even if the
 remaining babies cannot be read at that moment, or if the session needs to be signed in again.
 
 ## How the prediction works
@@ -130,43 +130,41 @@ npm install
 TZ=Asia/Jerusalem node generate-golden.mjs
 ```
 
-## Polling and Firestore read cost
+## Realtime updates and Firestore read cost
 
 Firestore's free tier allows **50,000 document reads per day**, and every read is billable, so the
 integration is deliberately frugal. The app's records live in the `dailyActions` collection, and the
 backend only indexes that collection on `svt`, the server timestamp of each row's last write — a
-query filtered *or* sorted on `startMillis` is refused outright. So the log is read like this:
+query filtered *or* sorted on `startMillis` is refused outright.
 
-* **At setup, and once a day after that**: one full listing of `dailyActions` per baby, page by page.
-  That costs one read per row — ~8,000 for a two-year-old — *every day*, not once.
-* **Every poll (default 60 s)**: 1 read for the baby profile, plus one `runQuery` for the rows written
-  after the row the last read stopped at — normally an empty answer, 0 rows. The position, not the
-  newest write time, is what the next poll asks from: a row that shares a write time with the last one
-  read is not asked for twice.
-* **A burst of writes** (a bulk edit in the app, or a restore that stamps many rows within seconds):
-  read once, one read per row; the walk then stands past the burst and the next poll reads nothing. One
-  read stops at 40 pages (12,000 rows), so a backlog larger than that is finished over the next polls —
-  until one of them reaches the end, that baby's payload is published as held rather than current.
-* **Every 10 minutes**: growth / teething / daily notes are re-read (they change rarely).
+The integration **no longer polls that collection**. Each baby's log is held on a **Firestore `Listen`
+stream** — the same realtime channel the phone app itself uses, spoken over the WebChannel transport,
+so it needs no extra dependency — which delivers the log once and then every change, an edit and a
+soft deletion within a second or two of the app making it:
+
+* **At setup**: one listing of `dailyActions` per baby so the entities have the log immediately, and
+  one full snapshot over the stream (one read per row, ~8,000 for a two-year-old) as the stream's own
+  starting point. After that **the log is never read again** — no per-poll reads, and no once-a-day
+  re-listing. (The one duplicated read at startup is this listing plus the stream snapshot; it can go
+  once the snapshot is trusted to land before the platforms come up.)
+* **Every change** — a new activity, an edit, a correction, a soft deletion — arrives on the stream
+  and is published at once, so an update shows up in Home Assistant in seconds, not at the next tick.
+* **A dropped stream** is reopened from its **resume token**, so only what changed while it was down
+  is read back, never the whole collection. While it is down the baby's payload is published as
+  *held* (`data_stale`, `data_stale_since`), exactly as a failed read used to.
+* **Every reconcile (default 30 min)**: the membership list and growth / teething / daily notes are
+  re-read — they change rarely, are not on the stream, and are not the activity log. A baby whose
+  stream is live is left alone entirely.
 * Rows older than **14 days** are let go: the entities read today and the last of each kind, and the
   prediction reads today's naps, so a long-lived instance does not grow with the account's history.
 
-Following `svt` is also what makes an edit, a correction and a deletion in the app arrive here at
-all: every write bumps it, so the changed row comes back in the next poll instead of waiting for a
-reload. The once-a-day listing is the safety net for the one thing a write cannot announce — a row
-that leaves the collection without one.
-
-That is not the whole bill, because the listing is charged per row and runs whatever the poll
-interval is. Per baby per day it works out as **one read per row in the collection, plus two reads per
-poll** — the profile and the `svt` query (a query costs a read even when it matches nothing) — plus
-the metadata reads every 10 minutes. At the default 60 s that is **2 × 1,440 = 2,880**, so on the
-account this was built against (~4,400 rows) roughly **7,000 reads/day per baby**, and a two-year-old's
-~8,000 rows puts it near **11,000**. Slower polling divides only the poll half: the daily listing costs
-what the collection costs however rarely it runs. Comfortable inside Firestore's 50,000/day free tier —
-a few babies, not free — and every row an increment returns is billed on top. The poll interval in
-*Configure* → options is what sets the polling half; the options flow also exposes a **nap-count
-override** for the prediction, in case the app's `sleepPredictionNapCount` disagrees with what your
-baby actually does.
+The bill is now essentially the **startup snapshot** (one read per row, once), plus the reconcile
+reads every 30 minutes. Where the old poll spent roughly **7,000–11,000 reads a day per baby** on the
+log — the listing charged per row every day, plus two reads per poll — this spends the collection once
+at startup and then a trickle. Comfortable inside Firestore's 50,000/day free tier for a few babies,
+not free. The interval in *Configure* → options is the **reconcile** clock now, not a poll interval;
+the options flow also exposes a **nap-count override** for the prediction, in case the app's
+`sleepPredictionNapCount` disagrees with what your baby actually does.
 
 ## Troubleshooting
 

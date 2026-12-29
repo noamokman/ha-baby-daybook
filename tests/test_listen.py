@@ -127,14 +127,20 @@ async def test_stream_reconnects_after_a_drop(monkeypatch: pytest.MonkeyPatch) -
 
     stream = make_stream()
     events = []
+    drops = 0
     iterator = stream.stream()
     async for event in iterator:
+        if event.dropped:
+            drops += 1
+            continue
         events.append(event)
         if len(events) >= 3:
             break
     await iterator.aclose()
 
     assert len(events) == 3
-    # Three sessions: the later two are reconnects after a drop.
+    # Three sessions: the later two are reconnects after a drop, and each drop is
+    # announced so the consumer can mark its reading held.
     assert sessions["count"] == 3
+    assert drops == 2
     assert events[-1].resume_token == "T-3"

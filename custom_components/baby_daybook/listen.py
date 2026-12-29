@@ -57,6 +57,9 @@ class ActivityStreamEvent:
     removed: list[str] = field(default_factory=list)
     snapshot_complete: bool = False
     resume_token: str | None = None
+    # Set when the session ended and a reconnect is about to be attempted: the
+    # coordinator marks the baby's payload held until the next event arrives.
+    dropped: bool = False
 
 
 class ActivityStreamError(WebChannelError):
@@ -137,6 +140,9 @@ class ActivityStream:
                 )
             if self._closed:
                 return
+            # Tell the consumer the stream is down — it is about to be reopened,
+            # so what the consumer holds is now a held reading, not a current one.
+            yield ActivityStreamEvent(dropped=True)
             delay = min(
                 RECONNECT_MAX_SECONDS, RECONNECT_INITIAL_SECONDS * (2**attempt)
             )

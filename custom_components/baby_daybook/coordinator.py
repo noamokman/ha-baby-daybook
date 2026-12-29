@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -9,6 +11,8 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import aiohttp
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import issue_registry as ir
@@ -37,12 +41,18 @@ from .const import (
     MAX_INCREMENT_PAGES,
     SVT_CURSOR_OVERLAP,
 )
+from .listen import ActivityStream, ActivityStreamEvent
 from .summary import BabySummary
 
 _LOGGER = logging.getLogger(__name__)
 
-# Growth/teeth/notes change rarely; re-reading them every poll would burn the
-# Firestore daily read quota for nothing.
+# Growth, teething, daily notes and the membership list change rarely and are not
+# on the activity stream, so they are re-read on this slow clock instead of the
+# retired poll. The activity log itself is never polled again.
+RECONCILE_INTERVAL = timedelta(minutes=30)
+
+# Without the poll, the metadata cache is refreshed by the reconcile above and on
+# reconnect; this keeps a reconcile from re-reading it when nothing is due.
 METADATA_REFRESH_SECONDS = 600
 
 
@@ -76,6 +86,10 @@ class BabyData:
     # it. Nothing else hides the age of a held payload: the update itself
     # succeeds, so entities report it as an attribute.
     stale_since: datetime | None = None
+    # True once the baby's activity stream has delivered its snapshot and has not
+    # dropped since. While it is true the reconcile leaves the log alone: the
+    # stream owns it, so there is nothing to list or follow by ``svt``.
+    stream_live: bool = False
 
     @property
     def name(self) -> str:
@@ -176,6 +190,7 @@ def _carry_forward(previous: BabyData | None, uid: str) -> BabyData:
         last_svt=previous.last_svt,
         read_position=previous.read_position,
         metadata_fetched_at=previous.metadata_fetched_at,
+        stream_live=previous.stream_live,
     )
 
 
@@ -188,19 +203,31 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         *,
         api: BabyDaybookApi,
         session: BabyDaybookSession,
+        websession: aiohttp.ClientSession | None = None,
+        entry: ConfigEntry | None = None,
         baby_uids: list[str] | None = None,
         all_babies: bool = False,
         nap_count_override: int | None = None,
         update_interval: timedelta | None = None,
+        stream_factory: type[ActivityStream] | None = None,
     ) -> None:
         self.api = api
         self.session = session
+        # The aiohttp session the activity streams run on (the client the whole
+        # poll used to share), and the entry, so a stream that cannot be
+        # authenticated any more can start reauthentication.
+        self._http = websession
+        self.entry = entry
+        self._stream_factory = stream_factory or ActivityStream
         self.baby_uids = list(baby_uids or [])
         self.nap_count_override = nap_count_override
         # "Every baby" is a choice the user makes, so an empty selection cannot
         # quietly mean it. The ``not self.baby_uids`` half is only for entries
         # written before the flag existed — the flows can no longer produce it.
         self.select_all_babies = bool(all_babies) or not self.baby_uids
+        # One live activity stream per selected baby, keyed by uid.
+        self._streams: dict[str, ActivityStream] = {}
+        self._stream_tasks: dict[str, asyncio.Task[None]] = {}
         super().__init__(
             hass,
             _LOGGER,
@@ -307,6 +334,9 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         # previous payload would keep serving the baby the account just stopped
         # letting us read, in the entities and in a diagnostics download alike.
         # Only a failure that a retry could fix is worth raising for.
+        # The activity streams follow the reconciled membership: a baby that just
+        # appeared gets one, a baby that just left has its stream stopped.
+        self._sync_streams(set(data.babies))
         return data
 
     async def _async_load_baby(
@@ -422,6 +452,113 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
 
         return _BabyOutcome(baby=self._summarize(baby, now, tz))
 
+    # ------------------------------------------------------------------
+    # Live activity streams
+    # ------------------------------------------------------------------
+    def _sync_streams(self, active: set[str]) -> None:
+        """Keep exactly one activity stream per selected baby."""
+        if self._http is None:
+            # A coordinator built without a websession (some tests do): leave the
+            # log to the reconcile rather than a stream that cannot run.
+            return
+        for uid in list(self._streams):
+            if uid not in active:
+                self._stop_stream(uid)
+        for uid in active:
+            self._start_stream(uid)
+
+    def _start_stream(self, uid: str) -> None:
+        if uid in self._streams:
+            return
+        stream = self._stream_factory(self._http, self.api, self.session, uid)
+        self._streams[uid] = stream
+        self._stream_tasks[uid] = self.hass.async_create_background_task(
+            self._async_consume(uid, stream), f"{DOMAIN} activity stream {uid}"
+        )
+
+    def _stop_stream(self, uid: str) -> None:
+        stream = self._streams.pop(uid, None)
+        task = self._stream_tasks.pop(uid, None)
+        if task is not None:
+            task.cancel()
+        if stream is not None and self._http is not None:
+            self.hass.async_create_task(stream.aclose())
+
+    async def _async_consume(self, uid: str, stream: ActivityStream) -> None:
+        """Apply one baby's activity stream for as long as it runs."""
+        try:
+            async for event in stream.stream():
+                self._apply_stream_event(uid, event)
+        except asyncio.CancelledError:
+            raise
+        except BabyDaybookAuthError as err:
+            # The id token can no longer be refreshed mid-stream: only a fresh
+            # sign-in fixes it, and this is the sole place that can start one now
+            # that nothing polls.
+            _LOGGER.warning(
+                "Baby Daybook: reauthentication is needed for the stream of %s: %s",
+                uid,
+                err,
+            )
+            if self.entry is not None:
+                self.entry.async_start_reauth(self.hass)
+        except BabyDaybookError as err:
+            _LOGGER.error("Baby Daybook: the activity stream for %s failed: %s", uid, err)
+        except Exception:
+            _LOGGER.exception("Baby Daybook: the activity stream for %s crashed", uid)
+
+    def _apply_stream_event(self, uid: str, event: ActivityStreamEvent) -> None:
+        """Fold one stream event into the baby's held log and publish it."""
+        baby = self.data.babies.get(uid) if self.data else None
+        if baby is None:
+            return
+        now = dt_util.now()
+
+        if event.dropped:
+            # The stream is down and about to be reopened: what the baby holds is
+            # now a held reading, which the entities report through ``stale_since``.
+            baby.stream_live = False
+            if baby.stale_since is None:
+                baby.stale_since = now
+            self.async_set_updated_data(self.data)
+            return
+
+        held = {str(row.get("uid")): row for row in baby.activities}
+        for path in event.removed:
+            held.pop(path.rsplit("/", 1)[-1], None)
+        for row in event.rows:
+            key = str(row.get("uid"))
+            if _deleted(row):
+                held.pop(key, None)
+            else:
+                held[key] = row
+        baby.activities = _within_retention(held.values(), now)
+
+        was_live = baby.stream_live
+        if event.snapshot_complete:
+            baby.stream_live = True
+            baby.stale_since = None
+        # The initial snapshot arrives one row at a time; publishing on every row
+        # would be thousands of entity updates for one log. Publish once when the
+        # snapshot completes, and on every change after that.
+        if not was_live and not event.snapshot_complete:
+            return
+        if not event.rows and not event.removed and not event.snapshot_complete:
+            return
+        self._summarize(baby, now, dt_util.DEFAULT_TIME_ZONE)
+        self.async_set_updated_data(self.data)
+
+    async def async_shutdown(self) -> None:
+        """Stop every stream before the coordinator goes away."""
+        for task in list(self._stream_tasks.values()):
+            task.cancel()
+        self._stream_tasks.clear()
+        for stream in list(self._streams.values()):
+            with contextlib.suppress(Exception):
+                await stream.aclose()
+        self._streams.clear()
+        await super().async_shutdown()
+
     def _trim_held(self, now: datetime) -> None:
         """Apply the retention window to the payload a failed poll leaves in place.
 
@@ -530,6 +667,11 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         always is, while an increment that stopped at the page cap is not, and the
         caller has to publish what it holds differently when it was not.
         """
+        if baby.stream_live:
+            # The activity stream owns this baby's log: it has delivered the
+            # snapshot and everything since, so there is nothing here to list or
+            # follow. This is what retires the poll's log reads.
+            return True
         relist_due = (
             baby.log_listed_at is None or now - baby.log_listed_at >= LOG_RELIST_INTERVAL
         )

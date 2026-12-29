@@ -214,7 +214,7 @@ class BabyDaybookConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class BabyDaybookOptionsFlow(OptionsFlow):
-    """Poll interval, nap-count override, and which babies to expose."""
+    """Reconcile interval, nap-count override, and which babies to expose."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         entry = self.config_entry

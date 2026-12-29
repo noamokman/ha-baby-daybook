@@ -45,7 +45,7 @@
         "title": "Baby Daybook options",
         "description": "Sleep prediction works for ages {min_age}-{max_age} months, matching the app's own schedules. Override the nap count only if the app's setting looks wrong. \"Follow every baby\" includes babies the account gains later.",
         "data": {
-          "poll_interval": "Poll interval (seconds)",
+          "poll_interval": "Reconcile interval (seconds)",
           "nap_count": "Nap count override",
           "all_babies": "Follow every baby",
           "babies": "Babies to expose"
