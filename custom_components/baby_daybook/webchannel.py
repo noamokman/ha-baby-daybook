@@ -95,6 +95,23 @@ def encode_forward_message(message: Mapping[str, Any]) -> str:
     return f"count=1&ofs=0&req0___data__={encoded}"
 
 
+def _decode_chunk(decoder: codecs.IncrementalDecoder, chunk: bytes) -> str:
+    """Decode one network chunk, carrying an unfinished character over.
+
+    Bytes that are not UTF-8 at all raise :class:`UnicodeDecodeError`; it is
+    turned into a ``WebChannelError`` here because that is what the stream's own
+    handlers catch and reopen on. An escaping ``UnicodeDecodeError`` would instead
+    come back out of ``close()`` — which suppresses ``WebChannelError`` only — and
+    end the coordinator's consumer for good.
+    """
+    try:
+        return decoder.decode(chunk)
+    except UnicodeDecodeError as err:
+        raise WebChannelError(
+            f"Unreadable bytes in the WebChannel stream: {err}"
+        ) from err
+
+
 def split_frames(buffer: str) -> tuple[list[str], str]:
     """Split ``<length>\\n<message>`` frames off the front of ``buffer``.
 
@@ -373,7 +390,7 @@ class WebChannelStream:
             # incremental decoder holds the partial bytes until the rest arrives.
             decoder = codecs.getincrementaldecoder("utf-8")()
             async for chunk in response.content.iter_any():
-                buffer += decoder.decode(chunk)
+                buffer += _decode_chunk(decoder, chunk)
                 frames, buffer = split_frames(buffer)
                 for frame in frames:
                     session_id, payloads, array_id = decode_frame(frame)

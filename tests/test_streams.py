@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from homeassistant.util import dt as dt_util
 
-from custom_components.baby_daybook.api import BabyDaybookSession
+from custom_components.baby_daybook.api import BabyDaybookAuthError, BabyDaybookSession
 from custom_components.baby_daybook.coordinator import (
     BabyData,
     BabyDaybookCoordinator,
@@ -232,6 +232,55 @@ async def test_the_reconcile_trims_a_live_babys_log(hass) -> None:
 
     assert followed is True
     assert baby.activities == []
+
+
+async def test_preserving_a_live_log_still_applies_retention(hass) -> None:
+    """Committing a reconcile must not put back a row the window has aged out."""
+    coordinator = make_coordinator(hass)
+    expired = int((dt_util.now() - timedelta(days=20)).timestamp() * 1000)
+    with_baby(
+        coordinator,
+        activities=[{"uid": "old", "startMillis": expired}],
+        stream_live=True,
+    )
+    fresh = BabyData(
+        uid=UID,
+        profile={"name": "Adam"},
+        activities=[{"uid": "r1", "startMillis": recent_millis()}],
+    )
+    data = BabyDaybookData(babies={UID: fresh})
+
+    coordinator._preserve_live_logs(data, dt_util.now())
+
+    committed = data.babies[UID]
+    assert committed.activities == []
+    assert committed.stream_live is True
+
+
+async def test_a_consumer_that_ends_marks_the_reading_held(hass) -> None:
+    """An ended consumer must not keep the baby looking live and registered."""
+    coordinator = make_coordinator(hass)
+    baby = with_baby(coordinator, stream_live=True)
+
+    class FailingStream:
+        async def aclose(self) -> None:
+            return None
+
+        def stream(self):
+            async def gen():
+                raise BabyDaybookAuthError("the token is gone", code="401")
+                yield  # pragma: no cover - makes this an async generator
+
+            return gen()
+
+    stream = FailingStream()
+    coordinator._streams[UID] = stream
+
+    await coordinator._async_consume(UID, stream)
+
+    assert UID not in coordinator._streams
+    assert baby.stream_live is False
+    assert payload_held_since(baby) is not None
 
 
 async def test_sync_streams_starts_and_stops_one_per_baby(hass) -> None:

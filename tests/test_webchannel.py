@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import codecs
+
 import pytest
 
 from custom_components.baby_daybook.webchannel import (
     WebChannelError,
+    _decode_chunk,
     decode_frame,
     encode_forward_message,
     split_frames,
@@ -77,6 +80,21 @@ def test_decode_frame_reads_a_wrapped_data_payload() -> None:
 def test_decode_frame_raises_when_the_server_stops_the_channel() -> None:
     with pytest.raises(WebChannelError):
         decode_frame('[[4,["stop"]]]')
+
+
+def test_decode_chunk_turns_unreadable_bytes_into_a_webchannel_error() -> None:
+    # An escaping UnicodeDecodeError comes back out of close() and ends the
+    # consumer; a WebChannelError follows the stream's drop-and-retry path.
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    with pytest.raises(WebChannelError):
+        _decode_chunk(decoder, b"\xff\xfe")
+
+
+def test_decode_chunk_carries_a_split_character_over() -> None:
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    encoded = "é".encode()
+    assert _decode_chunk(decoder, encoded[:1]) == ""
+    assert _decode_chunk(decoder, encoded[1:]) == "é"
 
 
 def test_split_frames_counts_characters_not_bytes() -> None:

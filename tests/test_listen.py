@@ -212,6 +212,69 @@ async def test_stream_retries_a_temporary_api_failure(monkeypatch) -> None:
     assert events[0].snapshot_complete is True
 
 
+async def test_a_refused_target_keeps_backing_off(monkeypatch) -> None:
+    """A target refused every time must not retry at the initial delay forever."""
+    delays: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        delays.append(seconds)
+
+    monkeypatch.setattr(listen_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(listen_module, "RECONNECT_JITTER", 0.0)
+
+    def fake_one_session(self):
+        async def gen():
+            yield ActivityStreamEvent(opening=True, replaces_snapshot=True)
+            raise ActivityStreamError("the target was refused")
+
+        return gen()
+
+    monkeypatch.setattr(ActivityStream, "_one_session", fake_one_session)
+
+    iterator = make_stream().stream()
+    async for _event in iterator:
+        if len(delays) >= 4:
+            break
+    await iterator.aclose()
+
+    assert delays[:4] == [1.0, 2.0, 4.0, 8.0]
+
+
+async def test_a_good_session_resets_the_backoff(monkeypatch) -> None:
+    delays: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        delays.append(seconds)
+
+    monkeypatch.setattr(listen_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(listen_module, "RECONNECT_JITTER", 0.0)
+    sessions = {"count": 0}
+
+    def fake_one_session(self):
+        async def gen():
+            sessions["count"] += 1
+            if sessions["count"] == 1:
+                # The first session never delivers a snapshot, so the backoff has
+                # grown before the second one works.
+                raise WebChannelError("down")
+            yield ActivityStreamEvent(snapshot_complete=True, resume_token="T")
+            raise WebChannelError("down again")
+
+        return gen()
+
+    monkeypatch.setattr(ActivityStream, "_one_session", fake_one_session)
+
+    iterator = make_stream().stream()
+    async for _event in iterator:
+        if len(delays) >= 2:
+            break
+    await iterator.aclose()
+
+    # 1 s for the failure that never got a snapshot, then 1 s again: the snapshot
+    # that did arrive cleared the count.
+    assert delays[:2] == [1.0, 1.0]
+
+
 async def test_the_backoff_does_not_overflow_over_a_long_outage(monkeypatch) -> None:
     """``2 ** attempt`` raises well before the 60 s cap would apply."""
     monkeypatch.setattr(listen_module, "RECONNECT_INITIAL_SECONDS", 0.0)

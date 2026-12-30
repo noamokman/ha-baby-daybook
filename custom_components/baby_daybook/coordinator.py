@@ -368,19 +368,30 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         # metadata) still comes from the freshly read copy. Committing the older
         # copy would silently drop every change that arrived mid-poll, and the
         # next reconcile would not repair it.
-        current = self.data.babies if self.data else {}
-        for uid, baby in list(data.babies.items()):
-            live = current.get(uid)
-            if live is not None and live.stream_live:
-                baby.activities = live.activities
-                baby.stream_live = True
-                baby.stream_stale_since = live.stream_stale_since
-                self._summarize(baby, now, tz)
+        self._preserve_live_logs(data, now)
 
         # The activity streams follow the reconciled membership: a baby that just
         # appeared gets one, a baby that just left has its stream stopped.
         self._sync_streams(set(data.babies))
         return data
+
+    def _preserve_live_logs(self, data: BabyDaybookData, now: datetime) -> None:
+        """Keep a stream-owned log through a reconcile that started before it.
+
+        The retention window is applied here too: a stream only trims when it
+        applies a row, so a log that has gone quiet still has to be trimmed by the
+        reconcile — taking the published list verbatim would put back a row the
+        reconcile's own read had just aged out.
+        """
+        current = self.data.babies if self.data else {}
+        for uid, baby in list(data.babies.items()):
+            live = current.get(uid)
+            if live is None or not live.stream_live:
+                continue
+            baby.activities = _within_retention(live.activities, now)
+            baby.stream_live = True
+            baby.stream_stale_since = live.stream_stale_since
+            self._summarize(baby, now, dt_util.DEFAULT_TIME_ZONE)
 
     async def _async_load_baby(
         self,
@@ -534,6 +545,7 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
             async for event in stream.stream():
                 self._apply_stream_event(uid, event)
         except asyncio.CancelledError:
+            # A deliberate stop: ``_stop_stream`` has already forgotten it.
             raise
         except BabyDaybookAuthError as err:
             # The id token can no longer be refreshed mid-stream: only a fresh
@@ -544,12 +556,39 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                 uid,
                 err,
             )
+            self._stream_ended(uid, stream)
             if self.entry is not None:
                 self.entry.async_start_reauth(self.hass)
         except BabyDaybookError as err:
             _LOGGER.error("Baby Daybook: the activity stream for %s failed: %s", uid, err)
+            self._stream_ended(uid, stream)
         except Exception:
             _LOGGER.exception("Baby Daybook: the activity stream for %s crashed", uid)
+            self._stream_ended(uid, stream)
+
+    def _stream_ended(self, uid: str, stream: ActivityStream) -> None:
+        """A consumer stopped by itself: forget it and publish its reading held.
+
+        The registration has to go. A reconcile would find the uid in
+        ``_streams``, skip the baby's activity read (it looks live) and never
+        replace the stream (there is already one) — so a consumer that ended and
+        stayed registered would freeze the log while it still reported as
+        current. The registration is only dropped if it is still this consumer's:
+        a replacement may already have been started, and its predecessor's exit
+        must not stop it.
+        """
+        if self._streams.get(uid) is not stream:
+            return
+        self._streams.pop(uid, None)
+        self._stream_tasks.pop(uid, None)
+        baby = self.data.babies.get(uid) if self.data else None
+        if baby is None:
+            return
+        baby.stream_live = False
+        self._snapshots.pop(uid, None)
+        if baby.stream_stale_since is None:
+            baby.stream_stale_since = dt_util.now()
+        self.async_update_listeners()
 
     def _apply_stream_event(self, uid: str, event: ActivityStreamEvent) -> None:
         """Fold one stream event into the baby's held log and publish it."""

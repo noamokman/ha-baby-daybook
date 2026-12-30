@@ -153,7 +153,14 @@ class ActivityStream:
         while not self._closed:
             try:
                 async for event in self._one_session():
-                    attempt = 0
+                    if event.snapshot_complete:
+                        # The server accepted the target and delivered a snapshot,
+                        # so this session really works and the next failure starts
+                        # from the initial delay again. Not on the opening event:
+                        # that one arrives before the target is accepted, so a
+                        # target refused every single time would retry at the
+                        # initial delay forever.
+                        attempt = 0
                     yield event
             except asyncio.CancelledError:
                 raise
