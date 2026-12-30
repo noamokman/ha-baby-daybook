@@ -40,6 +40,7 @@ __all__ = [
     "normalize_activities",
     "normalize_activity",
     "sleep_duration_minutes",
+    "sleep_overlap_minutes",
 ]
 
 
@@ -165,6 +166,45 @@ def sleep_duration_minutes(activity: Mapping[str, Any], now_millis: int | None =
         return max(0.0, stored / 60000)
     pause = coerce_int(activity.get("pauseMillis"), 0) or 0
     return max(0.0, (end - start - pause) / 60000)
+
+
+def sleep_overlap_minutes(
+    activity: Mapping[str, Any],
+    window_start: int,
+    window_end: int,
+    now_millis: int,
+) -> float:
+    """Minutes of this sleep that fall inside ``[window_start, window_end)``.
+
+    ``window_start``/``window_end`` are a local day's bounds, so a sleep that
+    runs past midnight is split across the two days instead of being credited to
+    the day it started on — that is how the app's own "sleep today" card counts.
+    A running timer stops at ``now``.
+
+    A sleep that lies wholly inside the window keeps the duration the app stored
+    (the only value that accounts for pauses it did not record in
+    ``pauseMillis``); one that straddles an edge is clipped by its timestamps,
+    because a pause cannot be attributed to either side of midnight.
+    """
+    start = coerce_int(activity.get("startMillis"))
+    if start is None:
+        return 0.0
+    end = coerce_int(activity.get("endMillis"))
+    if end is None:
+        if not is_running(activity):
+            return 0.0
+        # A running timer stops at now; a finished sleep keeps the end the app
+        # recorded, so its whole duration counts however late the poll runs.
+        end = now_millis
+    first = max(start, window_start)
+    last = min(end, window_end)
+    if last <= first:
+        return 0.0
+    if start >= window_start and end <= window_end:
+        stored = sleep_duration_minutes(activity, now_millis)
+        if stored is not None:
+            return stored
+    return (last - first) / 60000
 
 
 def activity_moment(activity: Mapping[str, Any]) -> datetime | None:
