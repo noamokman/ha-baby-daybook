@@ -230,6 +230,33 @@ def test_reset_clears_a_pending_token_too() -> None:
     assert stream._pending_resume_token == "T-rebuilt"
 
 
+def test_reset_after_a_completed_snapshot_reopens_the_phase() -> None:
+    """RESET has to clear the phase of a session that had reached CURRENT."""
+    stream = make_stream()
+    stream._translate(
+        {"targetChange": {"targetChangeType": "CURRENT", "resumeToken": "T-1"}}
+    )
+    stream._translate(
+        {"targetChange": {"targetChangeType": "NO_CHANGE", "resumeToken": "T-2"}}
+    )
+    assert stream._snapshot_done is True
+
+    event = stream._translate({"targetChange": {"targetChangeType": "RESET"}})
+
+    assert event is not None and event.reset is True
+    assert stream._snapshot_done is False
+    assert stream._resume_token is None
+    assert stream._pending_resume_token is None
+    assert stream.request()["addTarget"].get("resumeToken") is None
+
+    # The rebuilt snapshot is discardable again, so its tokens are only held.
+    stream._translate(
+        {"targetChange": {"targetChangeType": "ADD", "resumeToken": "T-rebuilt"}}
+    )
+    assert stream._resume_token is None
+    assert stream._pending_resume_token == "T-rebuilt"
+
+
 def test_translate_reset_rebuilds_the_snapshot() -> None:
     stream = make_stream()
     stream._resume_token = "stale"
