@@ -150,6 +150,56 @@ async def test_stream_reconnects_after_a_drop(monkeypatch: pytest.MonkeyPatch) -
     assert events[-1].resume_token == "T-3"
 
 
+def test_a_token_from_a_partial_snapshot_is_not_resumed_from() -> None:
+    """The server may send a token before the snapshot it belongs to completes."""
+    stream = make_stream()
+
+    stream._translate(
+        {"targetChange": {"targetChangeType": "ADD", "resumeToken": "T-partial"}}
+    )
+
+    # Not committed: the coordinator may still discard this snapshot, and
+    # resuming from its token would skip the rows it had already sent.
+    assert stream._resume_token is None
+    assert stream.request()["addTarget"].get("resumeToken") is None
+
+    # The snapshot's own CURRENT is what makes its token resumable.
+    stream._translate(
+        {"targetChange": {"targetChangeType": "CURRENT", "resumeToken": "T-full"}}
+    )
+    assert stream._resume_token == "T-full"
+    assert stream.request()["addTarget"]["resumeToken"] == "T-full"
+
+
+def test_a_partial_snapshot_does_not_replace_a_committed_token() -> None:
+    stream = make_stream()
+    stream._translate(
+        {"targetChange": {"targetChangeType": "CURRENT", "resumeToken": "T-1"}}
+    )
+
+    stream._translate(
+        {"targetChange": {"targetChangeType": "ADD", "resumeToken": "T-2"}}
+    )
+
+    # T-1 describes a session that completed, so resuming from it re-sends at
+    # worst what the partial session already delivered — a harmless merge.
+    assert stream._resume_token == "T-1"
+
+
+def test_reset_clears_a_pending_token_too() -> None:
+    stream = make_stream()
+    stream._translate(
+        {"targetChange": {"targetChangeType": "ADD", "resumeToken": "T-partial"}}
+    )
+
+    event = stream._translate({"targetChange": {"targetChangeType": "RESET"}})
+
+    assert event is not None and event.reset is True
+    assert stream._resume_token is None
+    assert stream._pending_resume_token is None
+    assert stream.request()["addTarget"].get("resumeToken") is None
+
+
 def test_translate_reset_rebuilds_the_snapshot() -> None:
     stream = make_stream()
     stream._resume_token = "stale"

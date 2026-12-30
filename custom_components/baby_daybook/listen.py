@@ -114,6 +114,10 @@ class ActivityStream:
         self._session = session
         self._baby_uid = baby_uid
         self._resume_token: str | None = None
+        # A token that arrived before its snapshot completed. It is held here
+        # until ``CURRENT`` proves that snapshot is the one the coordinator kept:
+        # see ``_translate``.
+        self._pending_resume_token: str | None = None
         self._closed = False
 
     def request(self) -> dict[str, Any]:
@@ -232,7 +236,15 @@ class ActivityStream:
             change_type = change.get("targetChangeType")
             resume = change.get("resumeToken")
             if resume:
-                self._resume_token = resume
+                # Held, not committed. A token that arrives before the snapshot
+                # completes describes state the coordinator is still free to
+                # throw away: a fresh snapshot is buffered apart and dropped
+                # wholesale if the stream fails before ``CURRENT``. Resuming from
+                # that token would make the server send only what changed after
+                # it, skipping the rows it had already sent — and the discarded
+                # snapshot was the copy that held them, so they would stay
+                # missing for as long as the stream stayed up.
+                self._pending_resume_token = resume
             if change_type == "REMOVE":
                 cause = change.get("cause") or {}
                 code = cause.get("code")
@@ -251,11 +263,21 @@ class ActivityStream:
             if change_type == "RESET":
                 # The server is rebuilding this target: everything that follows
                 # describes a new initial state, so the snapshot is rebuilt from
-                # scratch instead of merged into what is held. The old resume
-                # token describes the discarded state, so it goes too.
+                # scratch instead of merged into what is held. Both tokens
+                # describe the discarded state, so they go too.
                 self._resume_token = None
+                self._pending_resume_token = None
                 return ActivityStreamEvent(reset=True)
             if change_type == "CURRENT":
+                # The snapshot this session sent is complete, so it is worth
+                # resuming from now: commit the token that came with it.
+                # ``_resume_token`` is only left alone when the session sent no
+                # token at all — then the last completed session's token stands,
+                # and resuming from it re-sends rows this session already
+                # delivered (a harmless merge) rather than skipping any.
+                if self._pending_resume_token is not None:
+                    self._resume_token = self._pending_resume_token
+                    self._pending_resume_token = None
                 return ActivityStreamEvent(
                     snapshot_complete=True, resume_token=self._resume_token
                 )

@@ -347,7 +347,15 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
                     if known not in gone
                 }
                 recovered.update(data.babies)
-                self.data = BabyDaybookData(babies=recovered)
+                recovered_data = BabyDaybookData(babies=recovered)
+                # The same preservation the normal exit does, and for the same
+                # reason: this payload is built from the snapshot taken before
+                # the reads, so a stream event that landed while they were in
+                # flight has to survive it. Without this, a removal the stream
+                # delivered mid-poll is undone by the older activity list here —
+                # and this exit raises, so nothing repairs it afterwards.
+                self._preserve_live_logs(recovered_data, now)
+                self.data = recovered_data
                 raise outcome.failure
             if outcome.dropped:
                 gone.add(uid)
