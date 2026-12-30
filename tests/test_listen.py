@@ -171,19 +171,42 @@ def test_a_token_from_a_partial_snapshot_is_not_resumed_from() -> None:
     assert stream.request()["addTarget"]["resumeToken"] == "T-full"
 
 
-def test_a_partial_snapshot_does_not_replace_a_committed_token() -> None:
+def test_a_token_after_current_is_committed_at_once() -> None:
+    """The resume point must advance with the live stream, not stall at CURRENT."""
     stream = make_stream()
     stream._translate(
         {"targetChange": {"targetChangeType": "CURRENT", "resumeToken": "T-1"}}
     )
 
     stream._translate(
-        {"targetChange": {"targetChangeType": "ADD", "resumeToken": "T-2"}}
+        {"targetChange": {"targetChangeType": "NO_CHANGE", "resumeToken": "T-2"}}
     )
 
-    # T-1 describes a session that completed, so resuming from it re-sends at
-    # worst what the partial session already delivered — a harmless merge.
-    assert stream._resume_token == "T-1"
+    # Held back, a reconnect would ask the server for changes the live stream
+    # has already delivered.
+    assert stream._resume_token == "T-2"
+    assert stream.request()["addTarget"]["resumeToken"] == "T-2"
+
+
+def test_a_new_session_holds_tokens_until_its_own_snapshot() -> None:
+    stream = make_stream()
+    stream._translate(
+        {"targetChange": {"targetChangeType": "CURRENT", "resumeToken": "T-1"}}
+    )
+    stream._translate(
+        {"targetChange": {"targetChangeType": "NO_CHANGE", "resumeToken": "T-2"}}
+    )
+    assert stream._resume_token == "T-2"
+
+    stream._begin_session()
+    stream._translate(
+        {"targetChange": {"targetChangeType": "ADD", "resumeToken": "T-3"}}
+    )
+
+    # The new session's partial snapshot is discardable again, so its token is
+    # only held: T-2 is the last state the coordinator keeps in full.
+    assert stream._resume_token == "T-2"
+    assert stream._pending_resume_token == "T-3"
 
 
 def test_reset_clears_a_pending_token_too() -> None:
@@ -198,6 +221,13 @@ def test_reset_clears_a_pending_token_too() -> None:
     assert stream._resume_token is None
     assert stream._pending_resume_token is None
     assert stream.request()["addTarget"].get("resumeToken") is None
+
+    # The rebuilt snapshot's tokens are held again until its own CURRENT.
+    stream._translate(
+        {"targetChange": {"targetChangeType": "ADD", "resumeToken": "T-rebuilt"}}
+    )
+    assert stream._resume_token is None
+    assert stream._pending_resume_token == "T-rebuilt"
 
 
 def test_translate_reset_rebuilds_the_snapshot() -> None:
