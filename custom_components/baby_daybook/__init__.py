@@ -165,6 +165,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
 
         if _setup_snapshot(entry) == setup_snapshot:
             break
+        # The entry changed while the first refresh ran, so this candidate is
+        # thrown away and another one is built. Its streams are already running —
+        # for the scope this attempt started from — and nothing else will stop
+        # them: unload cleans up whatever the entry ends up holding, which is the
+        # *next* coordinator. Shut it down before retrying.
+        await coordinator.async_shutdown()
         _LOGGER.debug(
             "Baby Daybook: the entry changed while the first refresh ran, setting up from it"
         )

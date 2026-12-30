@@ -30,6 +30,7 @@ is answered with a bare ``400``.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import json
 import logging
@@ -65,7 +66,16 @@ _SAFE_VALUE_CHARS: Final = "~()*!.'"
 
 
 class WebChannelError(Exception):
-    """The channel could not be opened, framed, or was stopped by the server."""
+    """The channel could not be opened, framed, or was stopped by the server.
+
+    ``status`` carries the HTTP status when the failure came with one, so a
+    ``401`` can be told apart from a transport hiccup and routed to
+    reauthentication instead of a retry loop.
+    """
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def _random_token(length: int = 12) -> str:
@@ -144,7 +154,12 @@ def decode_frame(frame: str) -> tuple[str | None, list[dict[str, Any]], int | No
             # A framed payload: each item carries the JSON under "__data__".
             for item in content[1:]:
                 if isinstance(item, dict) and isinstance(item.get("__data__"), str):
-                    payloads.append(json.loads(item["__data__"]))
+                    try:
+                        payloads.append(json.loads(item["__data__"]))
+                    except ValueError as err:
+                        raise WebChannelError(
+                            f"Unreadable payload in a WebChannel frame: {item['__data__'][:80]!r}"
+                        ) from err
         elif tag in ("stop", "close"):
             raise WebChannelError(f"The server closed the channel ({tag})")
         elif tag == "noop":
@@ -238,7 +253,8 @@ class WebChannelStream:
                 )
                 if response.status >= 400:
                     raise WebChannelError(
-                        f"WebChannel handshake failed ({response.status}): {body[:200]}"
+                        f"WebChannel handshake failed ({response.status}): {body[:200]}",
+                        status=response.status,
                     )
         except (TimeoutError, aiohttp.ClientError) as err:
             raise WebChannelError(f"Cannot reach the Firestore channel: {err}") from err
@@ -276,7 +292,8 @@ class WebChannelStream:
                 body = await response.text()
                 if response.status >= 400:
                     raise WebChannelError(
-                        f"WebChannel message failed ({response.status}): {body[:200]}"
+                        f"WebChannel message failed ({response.status}): {body[:200]}",
+                        status=response.status,
                     )
         except (TimeoutError, aiohttp.ClientError) as err:
             raise WebChannelError(f"Cannot reach the Firestore channel: {err}") from err
@@ -303,20 +320,24 @@ class WebChannelStream:
 
         The backchannel is re-issued when the server closes it after an idle
         period (the streaming call stays open); a hard failure ends the stream so
-        the caller reopens the session.
+        the caller reopens the session. The end marker is queued in a ``finally``
+        so that no failure — including one this loop does not expect — can leave
+        :meth:`messages` waiting on a stream that has already stopped.
         """
-        while not self._closed:
-            try:
-                await self._read_backchannel()
-            except asyncio.CancelledError:
-                raise
-            except WebChannelError as err:
-                _LOGGER.debug("Baby Daybook: the WebChannel stream ended: %s", err)
-                break
-            except (TimeoutError, aiohttp.ClientError) as err:
-                _LOGGER.debug("Baby Daybook: the WebChannel backchannel failed: %s", err)
-                break
-        await self._incoming.put(None)
+        try:
+            while not self._closed:
+                try:
+                    await self._read_backchannel()
+                except asyncio.CancelledError:
+                    raise
+                except WebChannelError as err:
+                    _LOGGER.debug("Baby Daybook: the WebChannel stream ended: %s", err)
+                    break
+                except (TimeoutError, aiohttp.ClientError) as err:
+                    _LOGGER.debug("Baby Daybook: the WebChannel backchannel failed: %s", err)
+                    break
+        finally:
+            await self._incoming.put(None)
 
     async def _read_backchannel(self) -> None:
         params = self._base_params()
@@ -342,11 +363,17 @@ class WebChannelStream:
             if response.status >= 400:
                 body = await response.text()
                 raise WebChannelError(
-                    f"WebChannel backchannel failed ({response.status}): {body[:200]}"
+                    f"WebChannel backchannel failed ({response.status}): {body[:200]}",
+                    status=response.status,
                 )
             buffer = ""
+            # Chunks are cut by the network, not by frames: a multi-byte
+            # character can straddle two of them, and decoding each chunk on its
+            # own would corrupt it (and the frame length it sits in). The
+            # incremental decoder holds the partial bytes until the rest arrives.
+            decoder = codecs.getincrementaldecoder("utf-8")()
             async for chunk in response.content.iter_any():
-                buffer += chunk.decode("utf-8", "replace")
+                buffer += decoder.decode(chunk)
                 frames, buffer = split_frames(buffer)
                 for frame in frames:
                     session_id, payloads, array_id = decode_frame(frame)

@@ -79,6 +79,22 @@ def test_decode_frame_raises_when_the_server_stops_the_channel() -> None:
         decode_frame('[[4,["stop"]]]')
 
 
+def test_split_frames_counts_characters_not_bytes() -> None:
+    # The wire format declares a length in characters, so a multi-byte character
+    # counts as one — which is why the decoder must never split one in half.
+    message = "é"  # two bytes, one character
+    frames, rest = split_frames(f"1\n{message}x")
+    assert frames == [message]
+    assert rest == "x"
+
+
+def test_decode_frame_raises_on_an_unreadable_wrapped_payload() -> None:
+    # A malformed __data__ must surface as a WebChannelError, not a JSONDecodeError
+    # the backchannel loop does not catch (which would strand the consumer).
+    with pytest.raises(WebChannelError):
+        decode_frame('[[1,["d",{"__data__":"{not json"}]]]')
+
+
 def test_decode_frame_rejects_a_frame_that_is_not_an_array() -> None:
     with pytest.raises(WebChannelError):
         decode_frame('{"not":"an array"}')

@@ -26,7 +26,13 @@ from typing import Any
 
 import aiohttp
 
-from .api import BabyDaybookApi, BabyDaybookSession, baby_document_id
+from .api import (
+    BabyDaybookApi,
+    BabyDaybookAuthError,
+    BabyDaybookError,
+    BabyDaybookSession,
+    baby_document_id,
+)
 from .const import COLLECTION_ACTIONS, FIREBASE_PROJECT_ID
 from .firestore import decode_document
 from .webchannel import WebChannelError, WebChannelStream, database_path
@@ -39,9 +45,17 @@ _LOGGER = logging.getLogger(__name__)
 RECONNECT_INITIAL_SECONDS = 1.0
 RECONNECT_MAX_SECONDS = 60.0
 RECONNECT_JITTER = 0.25
+# The backoff doubles per attempt, so the exponent is capped well before it could
+# overflow: ``2 ** 1024`` raises rather than saturating, which would end the retry
+# loop exactly when a long outage needs it most.
+MAX_BACKOFF_EXPONENT = 16
 
 # Firestore's own target id for the one target this stream holds.
 _TARGET_ID = 2
+
+# The gRPC status a target removal carries when the token is the problem (as
+# opposed to PERMISSION_DENIED, which is a rules decision a retry cannot change).
+_UNAUTHENTICATED = 16
 
 
 @dataclass(slots=True)
@@ -60,6 +74,17 @@ class ActivityStreamEvent:
     # Set when the session ended and a reconnect is about to be attempted: the
     # coordinator marks the baby's payload held until the next event arrives.
     dropped: bool = False
+    # Set at the start of a session, before any of its rows. ``replaces_snapshot``
+    # says the session starts a brand new snapshot (no resume token), so the rows
+    # that follow are the whole state and must *replace* what is held rather than
+    # merge into it — otherwise a row that vanished while the stream was down
+    # would stay held, since a snapshot sends no deletion for what it no longer
+    # contains.
+    opening: bool = False
+    replaces_snapshot: bool = False
+    # Set when the server RESET the target: everything after it describes a new
+    # initial state, so the snapshot is rebuilt from scratch.
+    reset: bool = False
 
 
 class ActivityStreamError(WebChannelError):
@@ -118,11 +143,11 @@ class ActivityStream:
     async def stream(self) -> AsyncIterator[ActivityStreamEvent]:
         """Yield the log's events, reconnecting until closed.
 
-        The generator never ends on its own: a dropped stream (or a refused
-        target) is retried with backoff, and only the caller stopping it ends
-        the loop. It raises only a :class:`BabyDaybookAuthError`-shaped failure,
-        through the API's token refresh, when the account can no longer be
-        authenticated — anything else is a stream to be reopened.
+        The generator never ends on its own: a dropped stream, a refused target
+        or a temporary API failure is retried with backoff, and only the caller
+        stopping it ends the loop. It raises :class:`BabyDaybookAuthError` when
+        the account can no longer be authenticated — the one failure a retry
+        cannot fix, and the coordinator's cue to start reauthentication.
         """
         attempt = 0
         while not self._closed:
@@ -132,9 +157,29 @@ class ActivityStream:
                     yield event
             except asyncio.CancelledError:
                 raise
+            except BabyDaybookAuthError:
+                # A session that cannot be authenticated is not a stream to
+                # reopen; the coordinator has to start a sign-in instead.
+                raise
             except WebChannelError as err:
+                if err.status == 401:
+                    # The server refused the token itself: refreshing it is what
+                    # fixes this, so hand it up rather than retrying the same one.
+                    raise BabyDaybookAuthError(
+                        "The Baby Daybook session is no longer authorized",
+                        code="401",
+                    ) from err
                 _LOGGER.debug(
                     "Baby Daybook: the activity stream for %s dropped: %s",
+                    self._baby_uid,
+                    err,
+                )
+            except BabyDaybookError as err:
+                # A temporary API failure (a read that timed out, a 5xx) is a
+                # stream to reopen, not a reason to stop streaming for good.
+                _LOGGER.debug(
+                    "Baby Daybook: the activity stream for %s hit a temporary "
+                    "failure, reopening: %s",
                     self._baby_uid,
                     err,
                 )
@@ -144,14 +189,20 @@ class ActivityStream:
             # so what the consumer holds is now a held reading, not a current one.
             yield ActivityStreamEvent(dropped=True)
             delay = min(
-                RECONNECT_MAX_SECONDS, RECONNECT_INITIAL_SECONDS * (2**attempt)
+                RECONNECT_MAX_SECONDS,
+                RECONNECT_INITIAL_SECONDS * (2 ** min(attempt, MAX_BACKOFF_EXPONENT)),
             )
             attempt += 1
-            jitter = delay * RECONNECT_JITTER
-            await asyncio.sleep(delay + _jitter(jitter))
+            await asyncio.sleep(delay + _jitter(delay * RECONNECT_JITTER))
 
     async def _one_session(self) -> AsyncIterator[ActivityStreamEvent]:
-        """One connection: open, add the target, translate its responses."""
+        """One connection: open, add the target, translate its responses.
+
+        The opening event leads every session: it tells the coordinator whether
+        the rows that follow are a fresh snapshot that must replace the held log
+        (no resume token) or a resume that merges into it.
+        """
+        resumed = self._resume_token is not None
         token = await self._api.async_ensure_token(self._session)
         stream = WebChannelStream(
             self._http, database=database_path(FIREBASE_PROJECT_ID), token=token
@@ -159,6 +210,7 @@ class ActivityStream:
         await stream.open()
         try:
             await stream.send(self.request())
+            yield ActivityStreamEvent(opening=True, replaces_snapshot=not resumed)
             async for message in stream.messages():
                 event = self._translate(message)
                 if event is not None:
@@ -176,16 +228,32 @@ class ActivityStream:
                 self._resume_token = resume
             if change_type == "REMOVE":
                 cause = change.get("cause") or {}
+                code = cause.get("code")
+                if code == _UNAUTHENTICATED:
+                    # The token is the problem, not the target: refreshing it is
+                    # what fixes this, so it is an authentication failure rather
+                    # than a stream to retry unchanged.
+                    raise BabyDaybookAuthError(
+                        "The log target was refused as unauthenticated: "
+                        f"{cause.get('message') or code}"
+                    )
                 raise ActivityStreamError(
                     "The log target was refused: "
-                    f"{cause.get('message') or cause.get('code') or 'unknown'}"
+                    f"{cause.get('message') or code or 'unknown'}"
                 )
+            if change_type == "RESET":
+                # The server is rebuilding this target: everything that follows
+                # describes a new initial state, so the snapshot is rebuilt from
+                # scratch instead of merged into what is held. The old resume
+                # token describes the discarded state, so it goes too.
+                self._resume_token = None
+                return ActivityStreamEvent(reset=True)
             if change_type == "CURRENT":
                 return ActivityStreamEvent(
                     snapshot_complete=True, resume_token=self._resume_token
                 )
-            # ADD, NO_CHANGE and RESET carry nothing to apply; a resume token, if
-            # one arrived, is already recorded.
+            # ADD and NO_CHANGE carry nothing to apply; a resume token, if one
+            # arrived, is already recorded.
             return None
 
         if "documentChange" in message:

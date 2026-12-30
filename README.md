@@ -143,27 +143,35 @@ so it needs no extra dependency — which delivers the log once and then every c
 soft deletion within a second or two of the app making it:
 
 * **At setup**: one listing of `dailyActions` per baby so the entities have the log immediately, and
-  one full snapshot over the stream (one read per row, ~8,000 for a two-year-old) as the stream's own
-  starting point. After that **the log is never read again** — no per-poll reads, and no once-a-day
-  re-listing. (The one duplicated read at startup is this listing plus the stream snapshot; it can go
-  once the snapshot is trusted to land before the platforms come up.)
-* **Every change** — a new activity, an edit, a correction, a soft deletion — arrives on the stream
-  and is published at once, so an update shows up in Home Assistant in seconds, not at the next tick.
+  one full snapshot over the stream as the stream's own starting point — so the collection is read
+  **twice** at startup (listing plus snapshot). The snapshot *replaces* what the listing held: a row
+  that disappeared in between is in neither the snapshot nor any deletion, so merging would keep it
+  forever.
+* **After that, while the stream is live, the log is not read again** — no per-poll reads, and no
+  once-a-day re-listing. Every change — a new activity, an edit, a correction, a soft deletion —
+  arrives on the stream and is published at once, so it shows up in Home Assistant in seconds.
 * **A dropped stream** is reopened from its **resume token**, so only what changed while it was down
   is read back, never the whole collection. While it is down the baby's payload is published as
-  *held* (`data_stale`, `data_stale_since`), exactly as a failed read used to.
+  *held* (`data_stale`, `data_stale_since`) until the stream recovers — a reconcile that succeeds
+  meanwhile does **not** clear that hold, because only the stream can prove nothing was missed.
+* **The fallback while a stream is down** is the old read path: each reconcile reads the rows written
+  since the position it last stopped at, and once the last full listing is more than a day old it
+  lists the whole collection again. So an outage costs what a poll used to; a live stream costs
+  nothing.
 * **Every reconcile (default 30 min)**: the membership list and growth / teething / daily notes are
   re-read — they change rarely, are not on the stream, and are not the activity log. A baby whose
-  stream is live is left alone entirely.
+  stream is live is left alone by it entirely.
 * Rows older than **14 days** are let go: the entities read today and the last of each kind, and the
   prediction reads today's naps, so a long-lived instance does not grow with the account's history.
 
-The bill is now essentially the **startup snapshot** (one read per row, once), plus the reconcile
-reads every 30 minutes. Where the old poll spent roughly **7,000–11,000 reads a day per baby** on the
-log — the listing charged per row every day, plus two reads per poll — this spends the collection once
-at startup and then a trickle. Comfortable inside Firestore's 50,000/day free tier for a few babies,
-not free. The interval in *Configure* → options is the **reconcile** clock now, not a poll interval;
-the options flow also exposes a **nap-count override** for the prediction, in case the app's
+The bill is now essentially the **startup read of the collection twice per baby** — the listing plus
+the stream's snapshot — plus the reconcile reads every 30 minutes, and only then anything an outage
+adds. Where the old poll spent roughly **7,000–11,000 reads a day per baby** on the log — the listing
+charged per row every day, plus two reads per poll — a baby whose stream stays up costs its collection
+twice at startup and then a trickle, and four babies at ~8,000 rows each cost about **64,000 startup
+reads** between them (the free tier resets daily, so a restart is the expensive event, not the day).
+The interval in *Configure* → options is the **reconcile** clock now, not a poll interval; the options
+flow also exposes a **nap-count override** for the prediction, in case the app's
 `sleepPredictionNapCount` disagrees with what your baby actually does.
 
 ## Troubleshooting

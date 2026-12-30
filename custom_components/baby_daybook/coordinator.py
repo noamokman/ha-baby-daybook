@@ -86,6 +86,12 @@ class BabyData:
     # it. Nothing else hides the age of a held payload: the update itself
     # succeeds, so entities report it as an attribute.
     stale_since: datetime | None = None
+    # The same idea for the stream, kept apart from ``stale_since`` because the
+    # two holds have different causes: a stream that dropped holds the log until
+    # it recovers — a successful reconcile cannot make it current again, and a
+    # metadata read failure cannot be cleared by a stream snapshot. What the
+    # entities publish as ``data_stale_since`` is the oldest of the two.
+    stream_stale_since: datetime | None = None
     # True once the baby's activity stream has delivered its snapshot and has not
     # dropped since. While it is true the reconcile leaves the log alone: the
     # stream owns it, so there is nothing to list or follow by ``svt``.
@@ -149,6 +155,19 @@ def cannot_read_issue_id(user_id: str, baby_uid: str) -> str:
     return f"{cannot_read_issue_prefix(user_id)}{baby_uid}"
 
 
+def payload_held_since(baby: BabyData) -> datetime | None:
+    """When what this baby publishes stopped being current, if it has.
+
+    Two holds are tracked apart — the poll's own read (``stale_since``) and the
+    activity stream (``stream_stale_since``) — because either can apply on its
+    own: a reconcile that succeeds cannot make a dropped stream current again, and
+    a stream snapshot cannot clear a metadata read that failed. What the entities
+    report is how long the payload has been held, which is the older of the two.
+    """
+    stamps = [s for s in (baby.stale_since, baby.stream_stale_since) if s is not None]
+    return min(stamps) if stamps else None
+
+
 def _deleted(row: Mapping[str, Any]) -> bool:
     """The app soft-deletes: the row stays in the collection, marked deleted.
 
@@ -191,6 +210,7 @@ def _carry_forward(previous: BabyData | None, uid: str) -> BabyData:
         read_position=previous.read_position,
         metadata_fetched_at=previous.metadata_fetched_at,
         stream_live=previous.stream_live,
+        stream_stale_since=previous.stream_stale_since,
     )
 
 
@@ -228,6 +248,13 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         # One live activity stream per selected baby, keyed by uid.
         self._streams: dict[str, ActivityStream] = {}
         self._stream_tasks: dict[str, asyncio.Task[None]] = {}
+        # The rows of an in-progress snapshot, per baby: a fresh (non-resumed)
+        # session's rows replace the held log when it completes rather than
+        # merging into it, so they are collected here first.
+        self._snapshots: dict[str, dict[str, dict[str, Any]]] = {}
+        # Set once shutdown starts, so a fetch still awaiting a read cannot start
+        # a stream on a coordinator that is already gone.
+        self._closing = False
         super().__init__(
             hass,
             _LOGGER,
@@ -334,6 +361,22 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         # previous payload would keep serving the baby the account just stopped
         # letting us read, in the entities and in a diagnostics download alike.
         # Only a failure that a retry could fix is worth raising for.
+        # A stream event can land while this poll is awaiting its reads. The copy
+        # above was built from the snapshot taken *before* those awaits, so for a
+        # baby the stream owns it is already out of date. Take the live baby's log
+        # and stream state from the current payload — everything else (profile,
+        # metadata) still comes from the freshly read copy. Committing the older
+        # copy would silently drop every change that arrived mid-poll, and the
+        # next reconcile would not repair it.
+        current = self.data.babies if self.data else {}
+        for uid, baby in list(data.babies.items()):
+            live = current.get(uid)
+            if live is not None and live.stream_live:
+                baby.activities = live.activities
+                baby.stream_live = True
+                baby.stream_stale_since = live.stream_stale_since
+                self._summarize(baby, now, tz)
+
         # The activity streams follow the reconciled membership: a baby that just
         # appeared gets one, a baby that just left has its stream stopped.
         self._sync_streams(set(data.babies))
@@ -457,9 +500,10 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
     # ------------------------------------------------------------------
     def _sync_streams(self, active: set[str]) -> None:
         """Keep exactly one activity stream per selected baby."""
-        if self._http is None:
-            # A coordinator built without a websession (some tests do): leave the
-            # log to the reconcile rather than a stream that cannot run.
+        if self._http is None or self._closing:
+            # A coordinator built without a websession (some tests do) leaves the
+            # log to the reconcile; one that is shutting down must not start a
+            # stream a fetch that was awaiting a read has just decided it needs.
             return
         for uid in list(self._streams):
             if uid not in active:
@@ -516,40 +560,90 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
 
         if event.dropped:
             # The stream is down and about to be reopened: what the baby holds is
-            # now a held reading, which the entities report through ``stale_since``.
+            # now a held reading, which the entities report through the stream's
+            # own clock. A half-built snapshot is discarded with it.
             baby.stream_live = False
-            if baby.stale_since is None:
-                baby.stale_since = now
-            self.async_set_updated_data(self.data)
+            self._snapshots.pop(uid, None)
+            if baby.stream_stale_since is None:
+                baby.stream_stale_since = now
+            self.async_update_listeners()
             return
 
-        held = {str(row.get("uid")): row for row in baby.activities}
-        for path in event.removed:
-            held.pop(path.rsplit("/", 1)[-1], None)
-        for row in event.rows:
-            key = str(row.get("uid"))
-            if _deleted(row):
-                held.pop(key, None)
+        if event.opening:
+            # A session starts. A fresh one (no resume token) will send the whole
+            # state, so its rows replace the held log when it completes; a resumed
+            # one sends only what was missed and merges as usual.
+            baby.stream_live = False
+            if event.replaces_snapshot:
+                self._snapshots[uid] = {}
             else:
-                held[key] = row
-        baby.activities = _within_retention(held.values(), now)
+                self._snapshots.pop(uid, None)
+            return
 
-        was_live = baby.stream_live
-        if event.snapshot_complete:
+        if event.reset:
+            # The server is rebuilding the target: everything after this is a new
+            # initial state, so the same replacement rule applies.
+            baby.stream_live = False
+            self._snapshots[uid] = {}
+            return
+
+        snapshot = self._snapshots.get(uid)
+        if snapshot is not None:
+            # Inside a rebuilding snapshot: collect its rows, do not merge them,
+            # and do not publish row by row — a snapshot is one update.
+            for row in event.rows:
+                key = str(row.get("uid"))
+                if _deleted(row):
+                    snapshot.pop(key, None)
+                else:
+                    snapshot[key] = row
+            for path in event.removed:
+                snapshot.pop(path.rsplit("/", 1)[-1], None)
+            if not event.snapshot_complete:
+                return
+            # The snapshot is the whole state, so it *replaces* what is held: a
+            # row that left the collection while the stream was down appears in no
+            # snapshot and sends no deletion, so merging would keep it forever.
+            del self._snapshots[uid]
+            baby.activities = _within_retention(snapshot.values(), now)
             baby.stream_live = True
-            baby.stale_since = None
-        # The initial snapshot arrives one row at a time; publishing on every row
-        # would be thousands of entity updates for one log. Publish once when the
-        # snapshot completes, and on every change after that.
-        if not was_live and not event.snapshot_complete:
-            return
-        if not event.rows and not event.removed and not event.snapshot_complete:
-            return
+            baby.stream_stale_since = None
+        else:
+            held = {str(row.get("uid")): row for row in baby.activities}
+            for path in event.removed:
+                held.pop(path.rsplit("/", 1)[-1], None)
+            for row in event.rows:
+                key = str(row.get("uid"))
+                if _deleted(row):
+                    held.pop(key, None)
+                else:
+                    held[key] = row
+            baby.activities = _within_retention(held.values(), now)
+            was_live = baby.stream_live
+            if event.snapshot_complete:
+                baby.stream_live = True
+                baby.stream_stale_since = None
+            # A resumed session's changes arrive before its ``CURRENT``; publishing
+            # on every one of them, when what is held is still the pre-reconnect
+            # log, would be a burst of updates for no new state.
+            if not was_live and not event.snapshot_complete:
+                return
+            if not event.rows and not event.removed and not event.snapshot_complete:
+                return
+
         self._summarize(baby, now, dt_util.DEFAULT_TIME_ZONE)
-        self.async_set_updated_data(self.data)
+        # ``async_update_listeners``, not ``async_set_updated_data``: the latter
+        # cancels the pending refresh and reschedules the whole interval, so a
+        # busy stream would postpone the membership/metadata reconcile for as long
+        # as changes keep arriving. This publishes without moving that clock.
+        self.async_update_listeners()
 
     async def async_shutdown(self) -> None:
         """Stop every stream before the coordinator goes away."""
+        # Set before anything is awaited: a fetch still awaiting a read must not
+        # start a stream on a coordinator that is already shutting down.
+        self._closing = True
+        self._snapshots.clear()
         for task in list(self._stream_tasks.values()):
             task.cancel()
         self._stream_tasks.clear()
@@ -670,7 +764,11 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         if baby.stream_live:
             # The activity stream owns this baby's log: it has delivered the
             # snapshot and everything since, so there is nothing here to list or
-            # follow. This is what retires the poll's log reads.
+            # follow. This is what retires the poll's log reads. The retention
+            # window still applies — the stream only trims when it applies a row,
+            # so a log that has gone quiet would otherwise keep its oldest rows
+            # past the window.
+            baby.activities = _within_retention(baby.activities, now)
             return True
         relist_due = (
             baby.log_listed_at is None or now - baby.log_listed_at >= LOG_RELIST_INTERVAL
@@ -741,4 +839,4 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[BabyDaybookData]):
         baby.metadata_fetched_at = now
 
 
-__all__ = ["BabyData", "BabyDaybookCoordinator", "BabyDaybookData"]
+__all__ = ["BabyData", "BabyDaybookCoordinator", "BabyDaybookData", "payload_held_since"]

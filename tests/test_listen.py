@@ -5,6 +5,10 @@ from __future__ import annotations
 import pytest
 
 from custom_components.baby_daybook import listen as listen_module
+from custom_components.baby_daybook.api import (
+    BabyDaybookAuthError,
+    BabyDaybookConnectionError,
+)
 from custom_components.baby_daybook.listen import (
     ActivityStream,
     ActivityStreamError,
@@ -144,3 +148,91 @@ async def test_stream_reconnects_after_a_drop(monkeypatch: pytest.MonkeyPatch) -
     assert sessions["count"] == 3
     assert drops == 2
     assert events[-1].resume_token == "T-3"
+
+
+def test_translate_reset_rebuilds_the_snapshot() -> None:
+    stream = make_stream()
+    stream._resume_token = "stale"
+    event = stream._translate({"targetChange": {"targetChangeType": "RESET"}})
+    assert event is not None
+    assert event.reset is True
+    # The discarded state's token cannot be resumed from.
+    assert stream._resume_token is None
+
+
+def test_translate_an_unauthenticated_removal_is_an_auth_failure() -> None:
+    stream = make_stream()
+    with pytest.raises(BabyDaybookAuthError):
+        stream._translate(
+            {"targetChange": {"targetChangeType": "REMOVE", "cause": {"code": 16}}}
+        )
+
+
+async def test_stream_reports_a_401_as_an_auth_failure(monkeypatch) -> None:
+    def fake_one_session(self):
+        async def gen():
+            raise WebChannelError("unauthorized", status=401)
+            yield  # pragma: no cover - makes this an async generator
+
+        return gen()
+
+    monkeypatch.setattr(ActivityStream, "_one_session", fake_one_session)
+
+    with pytest.raises(BabyDaybookAuthError):
+        async for _ in make_stream().stream():
+            pass
+
+
+async def test_stream_retries_a_temporary_api_failure(monkeypatch) -> None:
+    monkeypatch.setattr(listen_module, "RECONNECT_INITIAL_SECONDS", 0.0)
+    monkeypatch.setattr(listen_module, "RECONNECT_JITTER", 0.0)
+    sessions = {"count": 0}
+
+    def fake_one_session(self):
+        async def gen():
+            sessions["count"] += 1
+            if sessions["count"] == 1:
+                raise BabyDaybookConnectionError("the backend timed out")
+            yield ActivityStreamEvent(snapshot_complete=True, resume_token="T")
+
+        return gen()
+
+    monkeypatch.setattr(ActivityStream, "_one_session", fake_one_session)
+
+    events = []
+    iterator = make_stream().stream()
+    async for event in iterator:
+        if event.dropped:
+            continue
+        events.append(event)
+        break
+    await iterator.aclose()
+
+    assert sessions["count"] == 2
+    assert events[0].snapshot_complete is True
+
+
+async def test_the_backoff_does_not_overflow_over_a_long_outage(monkeypatch) -> None:
+    """``2 ** attempt`` raises well before the 60 s cap would apply."""
+    monkeypatch.setattr(listen_module, "RECONNECT_INITIAL_SECONDS", 0.0)
+    monkeypatch.setattr(listen_module, "RECONNECT_JITTER", 0.0)
+
+    def fake_one_session(self):
+        async def gen():
+            raise WebChannelError("down")
+            yield  # pragma: no cover - makes this an async generator
+
+        return gen()
+
+    monkeypatch.setattr(ActivityStream, "_one_session", fake_one_session)
+
+    drops = 0
+    iterator = make_stream().stream()
+    async for event in iterator:
+        if event.dropped:
+            drops += 1
+            if drops >= 1100:  # past ``2 ** 1024``
+                break
+    await iterator.aclose()
+
+    assert drops == 1100

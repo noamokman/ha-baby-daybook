@@ -1,6 +1,8 @@
-"""The coordinator's live activity streams: buffering, publishing, holds."""
+"""The coordinator's live activity streams: snapshots, holds, publishing."""
 
 from __future__ import annotations
+
+from datetime import timedelta
 
 from homeassistant.util import dt as dt_util
 
@@ -9,6 +11,7 @@ from custom_components.baby_daybook.coordinator import (
     BabyData,
     BabyDaybookCoordinator,
     BabyDaybookData,
+    payload_held_since,
 )
 from custom_components.baby_daybook.listen import ActivityStreamEvent
 
@@ -35,7 +38,7 @@ def with_baby(coordinator: BabyDaybookCoordinator, **kwargs) -> BabyData:
     return baby
 
 
-async def test_snapshot_rows_are_buffered_until_the_snapshot_completes(hass) -> None:
+async def test_rows_are_held_and_published_when_the_snapshot_completes(hass) -> None:
     coordinator = make_coordinator(hass)
     baby = with_baby(coordinator)
     row = {"uid": "r1", "startMillis": recent_millis(), "type": "bottle"}
@@ -53,6 +56,65 @@ async def test_snapshot_rows_are_buffered_until_the_snapshot_completes(hass) -> 
 
     assert baby.stream_live is True
     assert baby.summary is not None
+
+
+async def test_a_fresh_snapshot_replaces_the_held_log(hass) -> None:
+    """A row that left the collection sends no deletion, so a snapshot replaces."""
+    coordinator = make_coordinator(hass)
+    baby = with_baby(
+        coordinator, activities=[{"uid": "gone", "startMillis": recent_millis()}]
+    )
+
+    coordinator._apply_stream_event(
+        UID, ActivityStreamEvent(opening=True, replaces_snapshot=True)
+    )
+    coordinator._apply_stream_event(
+        UID, ActivityStreamEvent(rows=[{"uid": "kept", "startMillis": recent_millis()}])
+    )
+    # The snapshot's rows are collected apart, not merged into what is held.
+    assert [r["uid"] for r in baby.activities] == ["gone"]
+
+    coordinator._apply_stream_event(UID, ActivityStreamEvent(snapshot_complete=True))
+
+    assert [r["uid"] for r in baby.activities] == ["kept"]
+    assert baby.stream_live is True
+
+
+async def test_a_resumed_session_merges_into_the_held_log(hass) -> None:
+    coordinator = make_coordinator(hass)
+    baby = with_baby(
+        coordinator,
+        activities=[{"uid": "held", "startMillis": recent_millis()}],
+        stream_live=True,
+    )
+
+    coordinator._apply_stream_event(
+        UID, ActivityStreamEvent(opening=True, replaces_snapshot=False)
+    )
+    coordinator._apply_stream_event(
+        UID, ActivityStreamEvent(rows=[{"uid": "new", "startMillis": recent_millis()}])
+    )
+    coordinator._apply_stream_event(UID, ActivityStreamEvent(snapshot_complete=True))
+
+    assert {r["uid"] for r in baby.activities} == {"held", "new"}
+
+
+async def test_a_reset_rebuilds_the_snapshot(hass) -> None:
+    coordinator = make_coordinator(hass)
+    baby = with_baby(
+        coordinator,
+        activities=[{"uid": "old", "startMillis": recent_millis()}],
+        stream_live=True,
+    )
+
+    coordinator._apply_stream_event(UID, ActivityStreamEvent(reset=True))
+    coordinator._apply_stream_event(
+        UID, ActivityStreamEvent(rows=[{"uid": "fresh", "startMillis": recent_millis()}])
+    )
+    coordinator._apply_stream_event(UID, ActivityStreamEvent(snapshot_complete=True))
+
+    assert [r["uid"] for r in baby.activities] == ["fresh"]
+    assert baby.stream_live is True
 
 
 async def test_a_change_after_the_snapshot_is_published_at_once(hass) -> None:
@@ -109,14 +171,67 @@ async def test_a_soft_deleted_row_is_dropped(hass) -> None:
     assert baby.activities == []
 
 
-async def test_a_drop_marks_the_reading_held(hass) -> None:
+async def test_a_drop_holds_the_reading_until_the_stream_recovers(hass) -> None:
     coordinator = make_coordinator(hass)
     baby = with_baby(coordinator, stream_live=True)
 
     coordinator._apply_stream_event(UID, ActivityStreamEvent(dropped=True))
 
     assert baby.stream_live is False
-    assert baby.stale_since is not None
+    held = payload_held_since(baby)
+    assert held is not None
+
+    # A reconcile that succeeds must not clear the stream's hold: only the stream
+    # can prove nothing was missed while it was down.
+    baby.stale_since = None
+    assert payload_held_since(baby) == held
+
+    # The stream's own recovery is what clears it.
+    coordinator._apply_stream_event(
+        UID, ActivityStreamEvent(opening=True, replaces_snapshot=True)
+    )
+    coordinator._apply_stream_event(UID, ActivityStreamEvent(snapshot_complete=True))
+    assert baby.stream_live is True
+    assert payload_held_since(baby) is None
+
+
+async def test_a_stream_event_does_not_reschedule_the_reconcile(hass) -> None:
+    """Publishing a change must not move the membership/metadata clock."""
+    coordinator = make_coordinator(hass)
+    with_baby(
+        coordinator,
+        activities=[{"uid": "r1", "startMillis": recent_millis()}],
+        stream_live=True,
+    )
+    calls = {"set_updated": 0, "listeners": 0}
+    coordinator.async_set_updated_data = (  # type: ignore[method-assign]
+        lambda data: calls.__setitem__("set_updated", calls["set_updated"] + 1)
+    )
+    coordinator.async_update_listeners = (  # type: ignore[method-assign]
+        lambda: calls.__setitem__("listeners", calls["listeners"] + 1)
+    )
+
+    coordinator._apply_stream_event(
+        UID, ActivityStreamEvent(rows=[{"uid": "r2", "startMillis": recent_millis()}])
+    )
+
+    assert calls["listeners"] == 1
+    assert calls["set_updated"] == 0
+
+
+async def test_the_reconcile_trims_a_live_babys_log(hass) -> None:
+    coordinator = make_coordinator(hass)
+    expired = int((dt_util.now() - timedelta(days=20)).timestamp() * 1000)
+    baby = with_baby(
+        coordinator,
+        activities=[{"uid": "old", "startMillis": expired}],
+        stream_live=True,
+    )
+
+    followed = await coordinator._async_refresh_activities(baby, dt_util.now())
+
+    assert followed is True
+    assert baby.activities == []
 
 
 async def test_sync_streams_starts_and_stops_one_per_baby(hass) -> None:
@@ -147,3 +262,12 @@ async def test_sync_streams_starts_and_stops_one_per_baby(hass) -> None:
     coordinator._sync_streams(set())
     assert UID not in coordinator._streams
     await coordinator.async_shutdown()
+
+
+async def test_sync_streams_is_inert_once_shutdown_started(hass) -> None:
+    coordinator = make_coordinator(hass)
+    await coordinator.async_shutdown()
+
+    coordinator._sync_streams({UID})
+
+    assert coordinator._streams == {}
