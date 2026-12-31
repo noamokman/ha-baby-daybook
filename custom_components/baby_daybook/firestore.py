@@ -19,16 +19,22 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from .const import DOCUMENT_ROOT
+
 __all__ = [
     "ACTIVITY_FLAG_FIELDS",
     "BABY_FLAG_FIELDS",
+    "commit_body",
+    "commit_write",
     "decode_baby",
     "decode_document",
     "decode_fields",
     "decode_value",
+    "encode_fields",
     "encode_value",
     "field_filter_query",
     "native_flag",
+    "native_flags",
 ]
 
 # The app stores these booleans as 0/1 integers (it calls them "native flags").
@@ -162,6 +168,75 @@ def encode_value(value: Any) -> dict[str, Any]:
     if isinstance(value, datetime):
         return {"timestampValue": value.astimezone(UTC).isoformat().replace("+00:00", "Z")}
     raise TypeError(f"Unsupported Firestore query value: {type(value)!r}")
+
+
+def native_flags(record: Mapping[str, Any]) -> dict[str, Any]:
+    """The record with the flag fields as the app's native ``0``/``1``.
+
+    The app's own client converts ``inProgress``, ``pee``, ``poo`` and
+    ``hairWash`` between a boolean and the integer the document holds, on both
+    the read and the write side — the same four fields ``native_flag`` decodes
+    here. Applying it on the way out lets a record read ``in_progress: True`` in
+    Python and still land as the ``1`` the phone expects.
+    """
+    return {
+        key: (int(bool(value)) if key in ACTIVITY_FLAG_FIELDS else value)
+        for key, value in record.items()
+    }
+
+
+def encode_fields(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Encode a record for a document's ``fields`` (mirror of ``decode_fields``).
+
+    ``None`` is dropped rather than encoded as ``nullValue``: that is what the
+    app's own client does with an unset field, and it keeps an update from
+    naming a field it means to leave alone.
+    """
+    return {key: encode_value(value) for key, value in data.items() if value is not None}
+
+
+def commit_write(
+    document_path: str,
+    record: Mapping[str, Any],
+    *,
+    merge: bool = True,
+    exists: bool | None = None,
+) -> dict[str, Any]:
+    """One write for ``documents:commit``, shaped as the app itself writes.
+
+    ``svt`` is never sent as a field: it is stamped with the server's own clock
+    by the write itself (``REQUEST_TIME``). That field is what our entire read
+    path follows, so a row written here re-enters our reads through the same door
+    the phone's writes do — including on the live stream, within seconds.
+
+    ``merge`` sends a field mask naming exactly the fields written, so a write
+    here is last-writer-wins per field and leaves every field it does not name
+    alone. ``exists`` is the only way to make a create fail instead of landing on
+    top of an existing document; the app's own client leaves it unset, and a
+    commit against a path with no document creates it.
+    """
+    fields = {
+        key: value
+        for key, value in native_flags(record).items()
+        if key != "svt" and value is not None
+    }
+    write: dict[str, Any] = {
+        "update": {
+            "name": f"{DOCUMENT_ROOT}/{document_path}",
+            "fields": encode_fields(fields),
+        },
+        "updateTransforms": [{"fieldPath": "svt", "setToServerValue": "REQUEST_TIME"}],
+    }
+    if merge:
+        write["updateMask"] = {"fieldPaths": list(fields)}
+    if exists is not None:
+        write["currentDocument"] = {"exists": exists}
+    return write
+
+
+def commit_body(*writes: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``documents:commit`` request body for one or more writes."""
+    return {"writes": list(writes)}
 
 
 def field_filter_query(
