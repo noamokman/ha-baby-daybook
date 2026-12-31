@@ -211,10 +211,13 @@ log we hold says so with `truncated: true`, rather than looking like an empty pe
 - action: notify.persistent_notification
   data:
     message: >-
-      {{ history.totals.sleep.count }} sleeps,
-      {{ (history.totals.sleep.minutes / 60) | round(1) }} h between
-      {{ history.start }} and {{ history.end }}.
+      {{ history.totals.get('sleep', {}).get('count', 0) }} sleeps,
+      {{ ((history.totals.get('sleep', {}).get('minutes', 0)) / 60) | round(1) }} h
+      between {{ history.start }} and {{ history.end }}.
 ```
+
+`totals` only carries the activities that were found, so a template reads it with
+`.get('sleep', {})` — a window with no sleeps has no `sleep` key at all.
 
 The response is `baby`, `baby_uid`, `start`, `end`, `retention_days`, `truncated`, `count`, `totals`
 (per activity: `count` and `minutes`) and `activities` — each with `uid`, `type`, `activity`, `start`,

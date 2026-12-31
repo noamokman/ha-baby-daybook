@@ -170,23 +170,21 @@ def sleep_duration_minutes(activity: Mapping[str, Any], now_millis: int | None =
     return max(0.0, (end - start - pause) / 60000)
 
 
-def sleep_overlap_minutes(
+def activity_window_minutes(
     activity: Mapping[str, Any],
     window_start: int,
     window_end: int,
     now_millis: int,
 ) -> float:
-    """Minutes of this sleep that fall inside ``[window_start, window_end)``.
+    """Minutes of this activity that fall inside ``[window_start, window_end)``.
 
-    ``window_start``/``window_end`` are a local day's bounds, so a sleep that
-    runs past midnight is split across the two days instead of being credited to
-    the day it started on — that is how the app's own "sleep today" card counts.
-    A running timer stops at ``now``.
-
-    A sleep that lies wholly inside the window keeps the duration the app stored
-    (the only value that accounts for pauses it did not record in
-    ``pauseMillis``); one that straddles an edge is clipped by its timestamps,
-    because a pause cannot be attributed to either side of midnight.
+    An activity that lies wholly inside the window keeps the duration the app
+    stored — the only value that accounts for pauses it did not record in
+    ``pauseMillis``, which is why a breastfeeding session paused for half an hour
+    does not count the half hour. One that straddles an edge is clipped by its
+    timestamps, because a pause cannot be attributed to either side of it. A
+    running timer stops at ``now``; a point-in-time row (a diaper, a bottle) has
+    no length and contributes nothing.
     """
     start = coerce_int(activity.get("startMillis"))
     if start is None:
@@ -195,8 +193,6 @@ def sleep_overlap_minutes(
     if end is None:
         if not is_running(activity):
             return 0.0
-        # A running timer stops at now; a finished sleep keeps the end the app
-        # recorded, so its whole duration counts however late the poll runs.
         end = now_millis
     first = max(start, window_start)
     last = min(end, window_end)
@@ -207,6 +203,22 @@ def sleep_overlap_minutes(
         if stored is not None:
             return stored
     return (last - first) / 60000
+
+
+def sleep_overlap_minutes(
+    activity: Mapping[str, Any],
+    window_start: int,
+    window_end: int,
+    now_millis: int,
+) -> float:
+    """Minutes of this sleep that fall inside ``[window_start, window_end)``.
+
+    The daily totals and the prediction read this name; the rule is the one
+    ``activity_window_minutes`` implements — a sleep that lies wholly inside the
+    window keeps the stored duration (pauses excluded), one that straddles an edge
+    is clipped by its timestamps, and a running timer stops at ``now``.
+    """
+    return activity_window_minutes(activity, window_start, window_end, now_millis)
 
 
 def activity_in_window(
@@ -232,34 +244,6 @@ def activity_in_window(
     if end is None:
         return window_start <= start < window_end
     return start < window_end and end > window_start
-
-
-def activity_window_minutes(
-    activity: Mapping[str, Any],
-    window_start: int,
-    window_end: int,
-    now_millis: int,
-) -> float:
-    """Minutes of this activity that fall inside the window, for any type.
-
-    Sleep keeps its own rule (``sleep_overlap_minutes``: a stored duration when
-    the whole sleep is inside, so pauses the app did not record stay excluded);
-    anything else is clipped by its timestamps. A point-in-time row has no length
-    and contributes nothing to a window — it is listed, not timed.
-    """
-    if is_sleep(activity):
-        return sleep_overlap_minutes(activity, window_start, window_end, now_millis)
-    start = coerce_int(activity.get("startMillis"))
-    if start is None:
-        return 0.0
-    end = coerce_int(activity.get("endMillis"))
-    if end is None:
-        if not is_running(activity):
-            return 0.0
-        end = now_millis
-    first = max(start, window_start)
-    last = min(end, window_end)
-    return max(0.0, (last - first) / 60000)
 
 
 def activity_moment(activity: Mapping[str, Any]) -> datetime | None:

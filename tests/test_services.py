@@ -4,6 +4,11 @@ The service answers out of the log the coordinator already holds, so these tests
 set up a real entry (with a fake API) and call the registered service — the
 answer, the refusals and the registration are all the integration's, not a
 hand-built payload's.
+
+The rows below are the **raw** shape the backend returns, deliberately: an
+``endMillis`` of ``0`` for a running timer, ``duration`` rather than
+``storedDuration``, ``0``/``1`` booleans. Normalising them is the service's job,
+and a fixture that arrived pre-normalised hid that once already.
 """
 
 from __future__ import annotations
@@ -62,11 +67,14 @@ def moment(day_offset: int, hour: int, minute: int = 0) -> datetime:
     return datetime.combine(day, time(hour, minute), tzinfo=TZ)
 
 
+# Raw rows, as the app writes them: a finished night sleep carrying the app's own
+# duration, a diaper and a bottle that carry no end at all.
 NIGHT_SLEEP = {
     "uid": "s1",
     "type": "sleeping",
     "startMillis": at(-1, 20),
     "endMillis": at(0, 6),
+    "duration": 600 * 60 * 1000,
 }
 DIAPER = {"uid": "d1", "type": "diaper_change", "startMillis": at(0, 7), "pee": 1}
 BOTTLE = {"uid": "b1", "type": "bottle", "startMillis": at(0, 8), "volume": 150}
@@ -108,10 +116,78 @@ async def test_the_answer_is_a_period_not_a_start_filter(hass, monkeypatch, rows
     sleep = response["activities"][0]
     assert sleep["activity"] == "sleep"
     assert sleep["in_progress"] is False
-    assert sleep["minutes"] == 600.0  # the sleep's own length, 20:00 → 06:00
+    assert sleep["minutes"] == 600.0  # the app's own duration for the sleep
     assert sleep["minutes_in_window"] == 360.0  # 00:00 → 06:00 of it
 
     assert response["totals"]["sleep"] == {"count": 1, "minutes": 360.0}
+
+
+async def test_a_raw_running_timer_is_normalised_before_it_is_filtered(
+    hass, monkeypatch
+):
+    """The app stores a running timer as ``endMillis: 0``, not as a missing end.
+
+    Read raw, that is an activity finished in 1970, and the window filter drops
+    it — the row is invisible exactly while it is the live one.
+    """
+    now = dt_util.now()
+    monkeypatch.setattr(
+        RowsApi,
+        "rows",
+        with_svt(
+            [
+                {
+                    "uid": "r1",
+                    "type": "sleeping",
+                    "startMillis": int((now - timedelta(minutes=30)).timestamp() * 1000),
+                    "endMillis": 0,
+                    "inProgress": 1,
+                }
+            ]
+        ),
+    )
+    await setup_entry(hass, monkeypatch, api_class=RowsApi)
+
+    response = await _call(
+        hass, start=now - timedelta(hours=2), end=now + timedelta(minutes=5)
+    )
+
+    assert response["count"] == 1
+    running = response["activities"][0]
+    assert running["uid"] == "r1"
+    assert running["in_progress"] is True
+    assert running["end"] is None
+    # From half an hour ago up to the moment the call itself ran: the seconds
+    # between this line and the service's own clock are the only slack.
+    assert running["minutes_in_window"] == pytest.approx(30, abs=0.1)
+
+
+async def test_a_pause_inside_the_window_is_excluded(hass, monkeypatch):
+    """A wholly-contained activity keeps the app's duration, pauses removed."""
+    monkeypatch.setattr(
+        RowsApi,
+        "rows",
+        with_svt(
+            [
+                {
+                    "uid": "bf1",
+                    "type": "breastfeeding",
+                    "startMillis": at(0, 2),
+                    "endMillis": at(0, 3),
+                    "duration": 30 * 60 * 1000,  # only 30 of those 60 minutes were fed
+                    "pauseMillis": 30 * 60 * 1000,
+                }
+            ]
+        ),
+    )
+    await setup_entry(hass, monkeypatch, api_class=RowsApi)
+
+    response = await _call(hass, **TODAY)
+
+    feeding = response["activities"][0]
+    assert feeding["minutes"] == 30.0
+    assert feeding["minutes_in_window"] == 30.0
+    assert response["totals"]["breastfeeding"] == {"count": 1, "minutes": 30.0}
 
 
 async def test_a_row_without_an_end_is_a_moment_and_is_not_timed(
@@ -128,37 +204,6 @@ async def test_a_row_without_an_end_is_a_moment_and_is_not_timed(
     assert diaper["minutes"] is None
     assert diaper["minutes_in_window"] == 0.0
     assert response["totals"] == {"diaper": {"count": 1, "minutes": 0.0}}
-
-
-async def test_a_running_timer_is_reported_as_running(hass, monkeypatch):
-    """A sleep the app has not stopped yet still answers, and says so."""
-    now = dt_util.now()
-    monkeypatch.setattr(
-        RowsApi,
-        "rows",
-        with_svt(
-            [
-                {
-                    "uid": "r1",
-                    "type": "sleeping",
-                    "startMillis": int((now - timedelta(minutes=30)).timestamp() * 1000),
-                    "inProgress": 1,
-                }
-            ]
-        ),
-    )
-    await setup_entry(hass, monkeypatch, api_class=RowsApi)
-
-    response = await _call(
-        hass, start=now - timedelta(hours=2), end=now + timedelta(minutes=5)
-    )
-
-    running = response["activities"][0]
-    assert running["in_progress"] is True
-    assert running["end"] is None
-    # From half an hour ago up to the moment the call itself ran: the seconds
-    # between this line and the service's own clock are the only slack.
-    assert running["minutes_in_window"] == pytest.approx(30, abs=0.1)
 
 
 async def test_the_activity_filter_narrows_the_answer(hass, monkeypatch, rows):
@@ -179,6 +224,22 @@ async def test_a_window_with_nothing_in_it_answers_nothing(hass, monkeypatch, ro
     assert response["count"] == 0
     assert response["activities"] == []
     assert response["totals"] == {}
+    assert response["truncated"] is False
+
+
+async def test_a_window_older_than_what_we_hold_is_answered_empty(
+    hass, monkeypatch, rows
+):
+    """Clamping a wholly expired window would invert it and report a fiction."""
+    await setup_entry(hass, monkeypatch, api_class=RowsApi)
+
+    response = await _call(hass, start=moment(-20, 0), end=moment(-19, 0))
+
+    assert response["count"] == 0
+    assert response["truncated"] is True
+    assert datetime.fromisoformat(response["start"]) < datetime.fromisoformat(
+        response["end"]
+    )
 
 
 async def test_a_soft_deleted_row_is_not_served(hass, monkeypatch, rows):
@@ -213,6 +274,49 @@ async def test_a_window_inside_the_held_log_is_not_truncated(hass, monkeypatch, 
     assert response["truncated"] is False
 
 
+async def test_days_looks_back_from_the_end_of_the_window(hass, monkeypatch, rows):
+    """`days` is a lookback, so it still applies when only an end is given."""
+    await setup_entry(hass, monkeypatch, api_class=RowsApi)
+
+    end = moment(-2, 12)
+    response = await _call(hass, end=end, days=1)
+
+    assert datetime.fromisoformat(response["start"]) == end - timedelta(days=1)
+
+
+async def test_a_row_straddling_the_oldest_edge_of_the_window_is_still_held(
+    hass, monkeypatch
+):
+    """The held window is bounded by a row's span, not by where it started.
+
+    A sleep that began before the 14-day cutoff and ran past it is part of the
+    window; retaining rows by ``startMillis`` alone dropped it, so the oldest edge
+    of any answer had a hole exactly where a long row crossed it.
+    """
+    cutoff = dt_util.now() - timedelta(days=ACTIVITY_RETENTION_DAYS)
+    monkeypatch.setattr(
+        RowsApi,
+        "rows",
+        with_svt(
+            [
+                {
+                    "uid": "edge",
+                    "type": "sleeping",
+                    "startMillis": int((cutoff - timedelta(hours=2)).timestamp() * 1000),
+                    "endMillis": int((cutoff + timedelta(hours=1)).timestamp() * 1000),
+                }
+            ]
+        ),
+    )
+    await setup_entry(hass, monkeypatch, api_class=RowsApi)
+
+    response = await _call(hass, start=cutoff, end=dt_util.now())
+
+    assert response["count"] == 1
+    assert response["activities"][0]["uid"] == "edge"
+    assert response["activities"][0]["minutes_in_window"] == pytest.approx(60, abs=0.1)
+
+
 async def test_start_after_end_is_refused(hass, monkeypatch, rows):
     await setup_entry(hass, monkeypatch, api_class=RowsApi)
 
@@ -225,6 +329,41 @@ async def test_an_unknown_baby_is_refused(hass, monkeypatch, rows):
 
     with pytest.raises(ServiceValidationError):
         await _call(hass, baby="Nobody", **TODAY)
+
+
+async def test_a_deselected_baby_cannot_be_asked_about(hass, monkeypatch):
+    """The entry decides who is exposed, and its word is final immediately.
+
+    A narrowed selection keeps the dropped baby in the loaded coordinator until
+    the reload it scheduled lands; a caller must not reach it in between, which
+    is the same guard the entities and diagnostics use.
+    """
+    monkeypatch.setattr(
+        RowsApi, "babies", [dict(ADAM), {**ADAM, "uid": "bella01", "name": "Bella"}]
+    )
+    monkeypatch.setattr(RowsApi, "rows", with_svt([dict(NIGHT_SLEEP)]))
+    entry = await setup_entry(
+        hass,
+        monkeypatch,
+        api_class=RowsApi,
+        **{CONF_BABIES: [], CONF_ALL_BABIES: True},
+    )
+
+    # Hold the reload the entry schedules: without it the window is a few
+    # microseconds wide and the coordinator drops the baby before a call could
+    # reach it, which would make this pass for the wrong reason.
+    monkeypatch.setattr(
+        hass.config_entries, "async_schedule_reload", lambda *args, **kwargs: None
+    )
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_ALL_BABIES: False, CONF_BABIES: [ADAM["uid"]]}
+    )
+    await hass.async_block_till_done()
+    # The entry no longer selects Bella, and the coordinator still holds her.
+    assert "bella01" in entry.runtime_data.coordinator.data.babies
+
+    with pytest.raises(ServiceValidationError):
+        await _call(hass, baby="Bella", **TODAY)
 
 
 async def test_two_babies_need_to_be_named(hass, monkeypatch):
@@ -274,3 +413,17 @@ async def test_the_service_goes_when_the_last_entry_does(hass, monkeypatch, rows
     await hass.async_block_till_done()
 
     assert not hass.services.has_service(DOMAIN, SERVICE)
+
+
+async def test_the_service_survives_a_reload(hass, monkeypatch, rows):
+    """A reload unloads the last entry and sets it up again without re-running the
+    domain's setup — so the service has to come back with the entry, or an options
+    save would take `get_history` away until a restart."""
+    entry = await setup_entry(hass, monkeypatch, api_class=RowsApi)
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.services.has_service(DOMAIN, SERVICE)
+    response = await _call(hass, **TODAY)
+    assert response["baby"] == "Adam"

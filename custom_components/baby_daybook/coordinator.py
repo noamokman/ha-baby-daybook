@@ -127,10 +127,21 @@ def _within_retention(rows: Iterable[dict[str, Any]], now: datetime) -> list[dic
     Applied wherever a payload is published, not only where it is read: a held
     payload served through an outage ages past the window the README promises, and
     the authentication-recovery payload is built from exactly those held rows.
+
+    A row is kept when any part of it falls inside the window, not only when it
+    *starts* inside it: a sleep that began before the cutoff and ran past it is
+    part of the window, and testing ``startMillis`` alone left the window's oldest
+    edge with a hole exactly where a long row straddles it.
     """
     cutoff = int((now - timedelta(days=ACTIVITY_RETENTION_DAYS)).timestamp() * 1000)
+
+    def reaches_into_the_window(row: dict[str, Any]) -> bool:
+        start = coerce_int(row.get("startMillis"), 0) or 0
+        end = coerce_int(row.get("endMillis"), 0) or 0
+        return max(start, end) >= cutoff
+
     return sorted(
-        (row for row in rows if (coerce_int(row.get("startMillis"), 0) or 0) >= cutoff),
+        (row for row in rows if reaches_into_the_window(row)),
         key=lambda row: coerce_int(row.get("startMillis"), 0) or 0,
     )
 

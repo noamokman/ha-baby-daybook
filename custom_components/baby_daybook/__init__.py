@@ -127,6 +127,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
     """Set up Baby Daybook from a config entry."""
+    # Registered here as well as in ``async_setup``: a *reload* (an options save,
+    # say) tears the entry down and builds it again without re-running the
+    # domain's setup, so a service removed with the last entry would otherwise
+    # stay missing until Home Assistant restarted. Idempotent, so the ordinary
+    # first setup is unaffected.
+    async_setup_services(hass)
     session = BabyDaybookSession(
         entry.data[CONF_REFRESH_TOKEN], user_id=str(entry.data.get(CONF_USER_ID, ""))
     )

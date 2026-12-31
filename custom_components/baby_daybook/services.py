@@ -28,6 +28,7 @@ from .activities import (
     activity_in_window,
     activity_window_minutes,
     is_running,
+    normalize_activities,
     sleep_duration_minutes,
 )
 from .const import (
@@ -99,6 +100,10 @@ def _resolve_baby(hass: HomeAssistant, call: ServiceCall) -> tuple[BabyData, str
     answering for whichever baby happened to come first.
     """
     wanted = str(call.data.get(ATTR_BABY) or "").strip()
+    # Imported here rather than at the top: __init__ imports this module while it
+    # is setting up, so a module-level import would be a cycle.
+    from . import baby_is_still_selected
+
     matches: list[tuple[BabyData, str]] = []
     for entry in hass.config_entries.async_loaded_entries(DOMAIN):
         data = entry.runtime_data.coordinator.data
@@ -106,6 +111,12 @@ def _resolve_baby(hass: HomeAssistant, call: ServiceCall) -> tuple[BabyData, str
             continue
         for uid, baby in data.babies.items():
             if wanted and wanted != uid and baby.name.casefold() != wanted.casefold():
+                continue
+            # The entry is the authority on which babies are exposed. A narrowed
+            # selection keeps the dropped baby's rows in the coordinator until its
+            # reload lands, and that window must not be answerable — the same
+            # guard the entities and diagnostics use.
+            if not baby_is_still_selected(entry, uid):
                 continue
             matches.append((baby, uid))
 
@@ -137,19 +148,26 @@ def _window(call: ServiceCall, now: datetime) -> tuple[datetime, datetime, bool]
     """
     requested_start = call.data.get(ATTR_START)
     requested_end = call.data.get(ATTR_END)
-    if requested_start is None and requested_end is None:
-        requested_start = now - timedelta(
-            days=int(call.data.get(ATTR_DAYS, HISTORY_DEFAULT_DAYS))
-        )
-    start = _aware(requested_start) if requested_start else now - timedelta(
-        days=ACTIVITY_RETENTION_DAYS
-    )
     end = _aware(requested_end) if requested_end else now
-    if start >= end:
+    if requested_start is not None:
+        start = _aware(requested_start)
+    else:
+        # `days` is a lookback from the END of the window, not from now: an `end`
+        # in the past with `days=1` asks for the day before that, and ignoring it
+        # answered a fortnight instead.
+        start = end - timedelta(days=int(call.data.get(ATTR_DAYS, HISTORY_DEFAULT_DAYS)))
+    # Compared as instants, not as wall times: through a DST fall-back the local
+    # clock repeats an hour, and "01:45 then 01:15" is half an hour forward.
+    if start.timestamp() >= end.timestamp():
         raise ServiceValidationError(f"`{ATTR_START}` must be before `{ATTR_END}`")
 
     held_from = now - timedelta(days=ACTIVITY_RETENTION_DAYS)
-    if start < held_from:
+    if end.timestamp() <= held_from.timestamp():
+        # The whole window is older than anything we hold. Answered empty, with
+        # the window that was asked for: clamping its start would invert it and
+        # report a period that never existed.
+        return start, end, True
+    if start.timestamp() < held_from.timestamp():
         return held_from, end, True
     return start, end, False
 
@@ -213,7 +231,11 @@ async def _async_get_history(hass: HomeAssistant, call: ServiceCall) -> dict[str
 
     rows = [
         row
-        for row in baby.activities
+        # The coordinator holds the app's rows as they arrived; normalising is
+        # what gives them an `endMillis` of None rather than 0 for a running
+        # timer, folds `duration` into `storedDuration`, and drops the soft-deleted
+        # ones. Filtering the raw rows instead silently loses running timers.
+        for row in normalize_activities(baby.activities)
         if (wanted_type is None or str(row.get("type")) == wanted_type)
         and activity_in_window(row, window_start, window_end, now_millis)
     ]
