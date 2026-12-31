@@ -206,6 +206,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
     # forwarding has to start its reload immediately, not after they return.
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Registered again, after the forward rather than only at the top of setup:
+    # another entry's unload removes the service when it finds no *other loaded*
+    # entry, and an entry that is still setting up does not count as loaded. So a
+    # second account being set up while the first is removed would leave the
+    # service gone — with B completing setup and never putting it back. Calling it
+    # here closes that window; it is idempotent, so the ordinary path is a no-op.
+    async_setup_services(hass)
     # Anything saved between the last check and the listener landing is still
     # only sitting in the entry: set up again, from what it now says. The
     # listener may already have scheduled this same save, so this is deduplicated.

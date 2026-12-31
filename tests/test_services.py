@@ -13,6 +13,7 @@ and a fixture that arrived pre-normalised hid that once already.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, time, timedelta
 from typing import ClassVar
 from zoneinfo import ZoneInfo
@@ -20,14 +21,19 @@ from zoneinfo import ZoneInfo
 import pytest
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.baby_daybook.const import (
     ACTIVITY_RETENTION_DAYS,
     CONF_ALL_BABIES,
     CONF_BABIES,
+    CONF_REFRESH_TOKEN,
+    CONF_USER_ID,
     DOMAIN,
     SERVICE_GET_HISTORY,
 )
+from custom_components.baby_daybook.coordinator import BabyData
+from custom_components.baby_daybook.services import _freshness
 
 from .test_init import ADAM, FakeApi, change_page, setup_entry, with_svt
 
@@ -427,3 +433,145 @@ async def test_the_service_survives_a_reload(hass, monkeypatch, rows):
     assert hass.services.has_service(DOMAIN, SERVICE)
     response = await _call(hass, **TODAY)
     assert response["baby"] == "Adam"
+
+
+# ---------------------------------------------------------------------------
+# More than one account
+# ---------------------------------------------------------------------------
+
+
+async def _second_account(hass, *, user_id="user-456", all_babies=False):
+    """A second account on the same instance, following the same babies."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=f"{user_id}@example.com",
+        data={
+            CONF_REFRESH_TOKEN: f"refresh-token-{user_id}",
+            CONF_USER_ID: user_id,
+            CONF_BABIES: [] if all_babies else [ADAM["uid"]],
+            CONF_ALL_BABIES: all_babies,
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_two_accounts_following_one_baby_are_one_baby(hass, monkeypatch, rows):
+    """The same baby read by two accounts is one baby, not an ambiguity.
+
+    Naming the uid used to be refused with advice to name the baby — advice that
+    could not help, because a name matches both entries just as the uid does.
+    """
+    await setup_entry(hass, monkeypatch, api_class=RowsApi)
+    await _second_account(hass)
+
+    by_name = await _call(hass, baby="Adam", **TODAY)
+    assert by_name["baby"] == "Adam"
+    assert by_name["count"] == 3
+    # The uid resolves, and so does leaving it out: one baby is one baby.
+    assert (await _call(hass, baby=ADAM["uid"], **TODAY))["count"] == 3
+    assert (await _call(hass, **TODAY))["count"] == 3
+
+
+async def test_two_accounts_with_different_babies_still_need_a_name(hass, monkeypatch):
+    """Collapsing by uid must not turn a real ambiguity into a lucky guess."""
+    monkeypatch.setattr(
+        RowsApi, "babies", [dict(ADAM), {**ADAM, "uid": "bella01", "name": "Bella"}]
+    )
+    monkeypatch.setattr(RowsApi, "rows", with_svt([dict(NIGHT_SLEEP)]))
+    # Both accounts follow both babies, so the ambiguity is genuinely between two
+    # children rather than two entries holding the same one.
+    await setup_entry(
+        hass,
+        monkeypatch,
+        api_class=RowsApi,
+        **{CONF_BABIES: [], CONF_ALL_BABIES: True},
+    )
+    await _second_account(hass, all_babies=True)
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, **TODAY)
+    assert "Adam" in str(err.value) and "Bella" in str(err.value)
+
+    assert (await _call(hass, baby="Bella", **TODAY))["baby"] == "Bella"
+
+
+def test_a_live_payload_outranks_a_held_one_and_the_less_stale_wins():
+    """How one entry's copy of a baby is chosen when two accounts have it.
+
+    A connected stream owns the log, so it comes first; between held payloads the
+    one that stopped being current later is the more recent read; and a payload
+    that was never held is the freshest of all.
+    """
+    now = dt_util.utcnow()
+    live = BabyData(uid=ADAM["uid"], stream_live=True)
+    fresh = BabyData(uid=ADAM["uid"])
+    recently_held = BabyData(uid=ADAM["uid"], stream_stale_since=now)
+    long_held = BabyData(uid=ADAM["uid"], stream_stale_since=now - timedelta(hours=2))
+
+    assert _freshness(live) > _freshness(fresh)
+    assert _freshness(fresh) > _freshness(recently_held)
+    assert _freshness(recently_held) > _freshness(long_held)
+
+
+async def test_an_entry_setting_up_puts_the_service_back_if_another_removes_it(
+    hass, monkeypatch
+):
+    """An entry that is still setting up does not count as loaded.
+
+    So a second account being set up while the only loaded entry is removed finds
+    the service gone at its own unload, and would finish setup without it — until
+    a restart. The re-registration after the platforms are forwarded closes that.
+    """
+    first = await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, **{CONF_BABIES: [ADAM["uid"]]}
+    )
+    monkeypatch.setattr(RowsApi, "rows", with_svt([dict(NIGHT_SLEEP)]))
+
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    class Held(RowsApi):
+        """Holds its first listing, so the test can act mid-setup."""
+
+        async def async_list_actions(self, session, baby_uid):
+            started.set()
+            await release.wait()
+            return [dict(row) for row in type(self).rows]
+
+    monkeypatch.setattr("custom_components.baby_daybook.BabyDaybookApi", Held)
+    second = MockConfigEntry(
+        domain=DOMAIN,
+        title="second@example.com",
+        data={
+            CONF_REFRESH_TOKEN: "refresh-token-2",
+            CONF_USER_ID: "user-456",
+            CONF_BABIES: [ADAM["uid"]],
+        },
+    )
+    second.add_to_hass(hass)
+    setup = hass.async_create_task(hass.config_entries.async_setup(second.entry_id))
+
+    for _ in range(50):
+        if started.is_set():
+            break
+        await asyncio.sleep(0)
+    assert started.is_set(), "the second entry never reached its first read"
+
+    # The whole point: the first entry's unload finds no *other loaded* entry —
+    # the second is still in setup — and takes the service with it. Nothing here
+    # may block on the whole loop: the second entry's setup task is deliberately
+    # held, and waiting for it would wait for the event below.
+    assert await hass.config_entries.async_unload(first.entry_id)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not hass.services.has_service(DOMAIN, SERVICE)
+
+    release.set()
+    assert await setup
+    await hass.async_block_till_done()
+
+    assert hass.services.has_service(DOMAIN, SERVICE)
+    assert (await _call(hass, **TODAY))["count"] == 1

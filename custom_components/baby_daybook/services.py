@@ -38,6 +38,7 @@ from .const import (
     SERVICE_ACTIVITIES,
     SERVICE_GET_HISTORY,
 )
+from .coordinator import payload_held_since
 
 if TYPE_CHECKING:
     from .coordinator import BabyData
@@ -91,20 +92,40 @@ def async_unload_services(hass: HomeAssistant) -> None:
         hass.services.async_remove(DOMAIN, SERVICE_GET_HISTORY)
 
 
+def _freshness(baby: BabyData) -> tuple[int, float]:
+    """How current one entry's copy of this baby is — larger is fresher.
+
+    ``stream_live`` comes first: a connected stream owns that baby's log. Then how
+    recently the payload stopped being current — a payload that was never held is
+    the freshest, and of two held ones the hold that began later is the more
+    recent read.
+    """
+    held = payload_held_since(baby)
+    return (int(bool(baby.stream_live)), float("inf") if held is None else held.timestamp())
+
+
 def _resolve_baby(hass: HomeAssistant, call: ServiceCall) -> tuple[BabyData, str]:
     """The one baby this call is about, and its uid.
 
-    ``baby`` may be a name or a uid, and may be left out when the account
-    follows exactly one baby. Anything else — no name and several babies, a name
-    two accounts share — is refused with the candidates named, rather than
-    answering for whichever baby happened to come first.
+    ``baby`` may be a name or a uid, and may be left out when the account follows
+    exactly one baby.
+
+    **Two accounts can follow the same baby** — that is supported, and the entry
+    for each reads the same log. That is one baby read twice, not an ambiguity, so
+    matches are collapsed by uid and the most current copy answers. Without the
+    collapse a caller naming the exact uid was refused with advice to name the
+    baby, which cannot help: any name they gave would match both entries too.
+
+    Anything genuinely ambiguous — no name and two different babies, or one name
+    two accounts each give to a different child — is refused with the candidates
+    named, rather than answering for whichever baby happened to come first.
     """
     wanted = str(call.data.get(ATTR_BABY) or "").strip()
     # Imported here rather than at the top: __init__ imports this module while it
     # is setting up, so a module-level import would be a cycle.
     from . import baby_is_still_selected
 
-    matches: list[tuple[BabyData, str]] = []
+    best: dict[str, tuple[tuple[int, float, str], BabyData]] = {}
     for entry in hass.config_entries.async_loaded_entries(DOMAIN):
         data = entry.runtime_data.coordinator.data
         if data is None:
@@ -118,18 +139,23 @@ def _resolve_baby(hass: HomeAssistant, call: ServiceCall) -> tuple[BabyData, str
             # guard the entities and diagnostics use.
             if not baby_is_still_selected(entry, uid):
                 continue
-            matches.append((baby, uid))
+            # The entry id is the last part of the rank, so two equally current
+            # copies resolve the same way every time rather than by iteration order.
+            rank = (*_freshness(baby), entry.entry_id)
+            if uid not in best or rank > best[uid][0]:
+                best[uid] = (rank, baby)
 
-    if not matches:
+    if not best:
         if wanted:
             raise ServiceValidationError(f"No baby is called {wanted!r}")
         raise ServiceValidationError("Baby Daybook is not set up")
-    if len(matches) > 1:
-        names = ", ".join(sorted(baby.name for baby, _ in matches))
+    if len(best) > 1:
+        names = ", ".join(sorted(baby.name for _, baby in best.values()))
         raise ServiceValidationError(
             f"More than one baby matches ({names}); name one with `{ATTR_BABY}`"
         )
-    return matches[0]
+    uid, (_, baby) = next(iter(best.items()))
+    return baby, uid
 
 
 def _aware(value: datetime) -> datetime:
