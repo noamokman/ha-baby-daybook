@@ -506,3 +506,128 @@ def test_a_deleted_record_is_marked_deleted_for_the_reader():
 
     assert is_open(built) is False
     assert normalize_activity({**built, **delete_changes()})["deleted"] is True
+
+
+# ---------------------------------------------------------------------------
+# The rules that keep a row consistent with itself
+#
+# Every one of these came out of a review: each is a sequence of two or three
+# helpers that individually look right and together write a record that
+# contradicts itself — a duration its sides do not account for, or an end before
+# its own start.
+# ---------------------------------------------------------------------------
+
+
+def test_an_unset_flag_is_left_alone_rather_than_cleared():
+    """``None`` means "no opinion", and it has to survive the flag conversion.
+
+    Converted to ``0`` first, an unset flag would be named in the update mask and
+    clear whatever the phone had set.
+    """
+    write = commit_write(PATH, {"notes": "kept", "pee": None, "poo": None})
+
+    assert write["updateMask"]["fieldPaths"] == ["notes"]
+    assert "pee" not in write["update"]["fields"]
+    assert native_flags({"pee": None, "poo": True}) == {"pee": None, "poo": 1}
+
+
+def test_a_finished_activity_cannot_be_stopped_again():
+    """A second stop would extend the duration without the sides following."""
+    built = running(activity_type=TYPE_BREASTFEEDING, side="left")
+    stopped = merged(built, stop_changes(built, end_millis=START + 600_000))
+
+    with pytest.raises(ActionError):
+        stop_changes(stopped, end_millis=START + 1_200_000)
+
+
+def test_an_end_before_the_time_already_recorded_for_the_sides_is_refused():
+    """The sides cannot account for more time than the session contains."""
+    feeding = {**running(activity_type=TYPE_BREASTFEEDING, side="right"), "leftDuration": 1_200_000}
+
+    with pytest.raises(ActionError):
+        stop_changes(feeding, end_millis=START + 600_000)  # earlier than the sides
+
+
+def test_a_pause_before_the_start_is_refused():
+    """Left unchecked it lands in ``pauseMillis``, and the next stop clamps the
+    end to it — recording an activity that finished before it began."""
+    with pytest.raises(ActionError):
+        pause_changes(running(), pause_millis=START - 60_000)
+
+
+def test_a_finished_activity_cannot_be_resumed():
+    """A stop leaves ``pauseMillis`` behind, so it cannot stand for "paused".
+
+    Resuming such a record moves its start past the end it already has, and a
+    reader that goes by the end sees a timer running with no time behind it.
+    """
+    built = running()
+    paused = merged(built, pause_changes(built, pause_millis=START + 600_000))
+    stopped = merged(paused, stop_changes(paused, end_millis=START + 900_000))
+
+    with pytest.raises(ActionError):
+        resume_changes(stopped, resume_millis=START + 1_800_000)
+
+
+def test_a_paused_stretch_is_not_credited_to_a_side():
+    """A pause is not time on a side, and the resume will shift the start past it."""
+    feeding = running(activity_type=TYPE_BREASTFEEDING, side="left")
+    paused = merged(feeding, pause_changes(feeding, pause_millis=START + 600_000))
+
+    changes = switch_side_changes(paused, "right", at_millis=START + 1_200_000)
+
+    assert changes["leftDuration"] == 600_000  # the ten minutes before the pause
+    assert changes["side"] == "right"
+
+
+def test_a_finished_activity_cannot_switch_sides():
+    built = running(activity_type=TYPE_BREASTFEEDING, side="left")
+    stopped = merged(built, stop_changes(built, end_millis=START + 600_000))
+
+    with pytest.raises(ActionError):
+        switch_side_changes(stopped, "right", at_millis=START + 1_200_000)
+
+
+def test_switching_away_from_a_both_side_session_is_refused():
+    """No rule says where a ``both`` stretch goes, and guessing loses it.
+
+    The app's own client switches breastfeeding sides only, from one side to the
+    other; a pump's ``both`` session is logged as a whole.
+    """
+    pumping = running(activity_type=TYPE_PUMP, side="both")
+
+    with pytest.raises(ActionError):
+        switch_side_changes(pumping, "right", at_millis=START + 600_000)
+    with pytest.raises(ActionError):
+        switch_side_changes(
+            running(activity_type=TYPE_BREASTFEEDING, side="left"), "both", at_millis=START
+        )
+
+
+def test_a_correction_that_finishes_a_sided_record_credits_its_side():
+    """A supported way to finish an open record, so the sides have to follow."""
+    feeding = running(activity_type=TYPE_BREASTFEEDING, side="left")
+
+    stored = merged(feeding, retime_changes(feeding, start_millis=START, end_millis=START + 600_000))
+
+    assert stored["duration"] == 600_000
+    assert stored["leftDuration"] == 600_000
+    assert stored["rightDuration"] == 0
+
+
+def test_a_correction_shorter_than_the_other_side_shrinks_that_side_too():
+    """Clamping only the last side cannot keep the sum equal to the duration."""
+    feeding = {
+        **record(activity_type=TYPE_BREASTFEEDING, side="right"),
+        "endMillis": START + 3_600_000,
+        "duration": 3_600_000,
+        "leftDuration": 1_200_000,
+        "rightDuration": 2_400_000,
+    }
+
+    stored = merged(feeding, retime_changes(feeding, start_millis=START, end_millis=START + 600_000))
+
+    assert stored["duration"] == 600_000
+    assert stored["rightDuration"] == 0  # the side being fed is exhausted first
+    assert stored["leftDuration"] == 600_000
+    assert stored["leftDuration"] + stored["rightDuration"] == stored["duration"]

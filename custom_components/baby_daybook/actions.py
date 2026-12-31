@@ -209,18 +209,35 @@ def stop_changes(
     Breastfeeding and pump additionally fold the elapsed stretch into the side
     that was running, which is what keeps ``leftDuration + rightDuration`` equal
     to the session for a record the app has been switching sides on.
+
+    Only a running or paused record can be stopped. The app's own client hands
+    back a finished record unchanged rather than stopping it twice; here a second
+    stop is reported instead, because left to run it would extend the duration
+    without the side totals following — a record claiming a longer session than
+    its sides account for.
     """
     start = _millis(record, "startMillis")
+    pause = _millis(record, "pauseMillis")
+    running = native_flag(record.get("inProgress"))
+    if not running and not pause:
+        raise ActionError("This activity is already finished")
+
     end = now_millis() if end_millis is None else int(end_millis)
     if end < start:
         raise ActionError("An activity cannot end before it starts")
-
-    pause = _millis(record, "pauseMillis")
-    running = native_flag(record.get("inProgress"))
     if not running and pause:
         # Stopped while paused: the session ended when it was paused, so a later
         # clock reading cannot lengthen it.
         end = min(end, pause)
+
+    side = str(record.get("side") or "")
+    sided = str(record.get("type")) in SIDED_TYPES and side in SIDES
+    left = _millis(record, "leftDuration")
+    right = _millis(record, "rightDuration")
+    if sided and end - start < left + right:
+        # The end cannot fall before the time already credited to the sides: the
+        # record would claim a session shorter than what it says was fed.
+        raise ActionError("The end is before the time already recorded for the sides")
 
     changes: dict[str, Any] = {
         "endMillis": end,
@@ -229,10 +246,7 @@ def stop_changes(
         "updatedMillis": now_millis() if now is None else int(now),
     }
 
-    side = str(record.get("side") or "")
-    if str(record.get("type")) in SIDED_TYPES and side in SIDES and (running or pause):
-        left = _millis(record, "leftDuration")
-        right = _millis(record, "rightDuration")
+    if sided:
         elapsed = max(0, end - start - left - right)
         if side in ("left", "both"):
             changes["leftDuration"] = left + elapsed
@@ -247,11 +261,20 @@ def pause_changes(
     pause_millis: int | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """The fields a pause touches: when it started, and that it is not running."""
+    """The fields a pause touches: when it started, and that it is not running.
+
+    The pause time is validated against the start. Left unchecked it lands in
+    ``pauseMillis``, and the next stop clamps the end to it — writing an activity
+    that finished before it began, which every reader then takes for a timer still
+    running.
+    """
     if not is_open(record):
         raise ActionError("Only a running activity can be paused")
+    pause = now_millis() if pause_millis is None else int(pause_millis)
+    if pause < _millis(record, "startMillis"):
+        raise ActionError("An activity cannot be paused before it started")
     return {
-        "pauseMillis": now_millis() if pause_millis is None else int(pause_millis),
+        "pauseMillis": pause,
         "inProgress": False,
         "updatedMillis": now_millis() if now is None else int(now),
     }
@@ -269,7 +292,14 @@ def resume_changes(
     shifts ``startMillis`` forward by how long it was paused and clears
     ``pauseMillis``, so every reader that works out a duration from the span gets
     the active time without knowing pauses exist.
+
+    A finished record is refused. A stop leaves ``pauseMillis`` behind, so that
+    field alone cannot tell "paused" from "paused and then finished": resuming one
+    of those would move the start past the end it already has, and a reader that
+    goes by the end would then see a running timer with a duration of nothing.
     """
+    if _end_millis(record) is not None:
+        raise ActionError("A finished activity cannot be resumed")
     resume = now_millis() if resume_millis is None else int(resume_millis)
     pause = _millis(record, "pauseMillis")
     if not pause:
@@ -296,19 +326,34 @@ def switch_side_changes(
     The elapsed stretch is credited to the side being left, so the two side
     durations always add up to the session's active time. Switched to the side it
     is already on, this is a no-op that still stamps the time.
+
+    Breastfeeding only, and only from one side to the other: the app's own client
+    exposes no switch for anything else, and a pump's ``both`` session is logged
+    as a whole — with no rule for where the time goes on the way out of it, the
+    arithmetic below would quietly hand the whole stretch to the next side.
+
+    A paused record stops accruing when it was paused: the stretch after that is
+    not time on the side, and a resume will move the start past it anyway.
     """
-    if side not in SIDES:
-        raise ActionError(f"A side must be one of {', '.join(SIDES)}")
-    if str(record.get("type")) not in SIDED_TYPES:
-        raise ActionError("Only breastfeeding and pumping have a side")
+    if str(record.get("type")) != TYPE_BREASTFEEDING:
+        raise ActionError("Only breastfeeding switches sides")
+    if side not in ("left", "right"):
+        raise ActionError("A side switch goes to the left or the right")
+    previous = str(record.get("side") or "")
+    if previous not in ("left", "right"):
+        raise ActionError("Only a session recorded on one side can be switched")
+    if _end_millis(record) is not None:
+        raise ActionError("A finished activity cannot switch sides")
 
     at = now_millis() if at_millis is None else int(at_millis)
     start = _millis(record, "startMillis")
     left = _millis(record, "leftDuration")
     right = _millis(record, "rightDuration")
+    pause = _millis(record, "pauseMillis")
+    if pause:
+        at = min(at, pause)
     elapsed = max(0, at - start - left - right)
 
-    previous = str(record.get("side") or "")
     return {
         "side": side,
         "leftDuration": left + (elapsed if previous == "left" else 0),
@@ -367,10 +412,16 @@ def retime_changes(
     if str(record.get("type")) in SIDED_TYPES:
         left = _millis(record, "leftDuration")
         right = _millis(record, "rightDuration")
-        if left + right > 0:
-            side = str(record.get("side") or "")
-            if side == "right":
-                changes["rightDuration"] = max(0, duration - left)
-            elif side == "left":
-                changes["leftDuration"] = max(0, duration - right)
+        side = str(record.get("side") or "")
+        if side in ("left", "right"):
+            # Keep left + right == duration without inventing a side that was
+            # never used: the side being fed when the session ended absorbs the
+            # difference, and only if it cannot — a correction shorter than the
+            # other side's total — does the earlier side shrink too. Both at zero
+            # means the whole corrected session went to the side it was on.
+            earlier = left if side == "right" else right
+            last_kept = max(0, duration - earlier)
+            earlier_kept = min(earlier, duration - last_kept)
+            changes["leftDuration"] = last_kept if side == "left" else earlier_kept
+            changes["rightDuration"] = last_kept if side == "right" else earlier_kept
     return changes

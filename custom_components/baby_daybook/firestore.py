@@ -178,11 +178,18 @@ def native_flags(record: Mapping[str, Any]) -> dict[str, Any]:
     the read and the write side — the same four fields ``native_flag`` decodes
     here. Applying it on the way out lets a record read ``in_progress: True`` in
     Python and still land as the ``1`` the phone expects.
+
+    ``None`` is passed through untouched rather than read as false: it means "this
+    write has no opinion about that field", and the omission filter that runs
+    after this would otherwise never see it — turning a flag the caller did not
+    mention into an explicit ``0`` that clears whatever is on the server.
     """
-    return {
-        key: (int(bool(value)) if key in ACTIVITY_FLAG_FIELDS else value)
-        for key, value in record.items()
-    }
+    def encoded(key: str, value: Any) -> Any:
+        if value is None:
+            return None  # "no opinion", for the omission filter to drop
+        return int(bool(value)) if key in ACTIVITY_FLAG_FIELDS else value
+
+    return {key: encoded(key, value) for key, value in record.items()}
 
 
 def encode_fields(data: Mapping[str, Any]) -> dict[str, Any]:
