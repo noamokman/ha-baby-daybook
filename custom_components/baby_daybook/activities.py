@@ -29,6 +29,7 @@ from typing import Any
 from .const import FEEDING_TYPES, TIMED_TYPES, TYPE_DIAPER, TYPE_SLEEPING
 
 __all__ = [
+    "activity_end_millis",
     "activity_in_window",
     "activity_moment",
     "activity_window_minutes",
@@ -83,11 +84,20 @@ def normalize_activity(record: Mapping[str, Any]) -> dict[str, Any]:
     # "No usable end" only means "running" for the types the app runs a timer
     # for. An untimed entry — a bottle logged with a time and nothing else — has
     # no end either, but it is a finished record: treating it as running hides it
-    # from last_feeding, feeds_today and the daily volume. The app's own
-    # `inProgress` flag is redundant here (it is set exactly when a timed row has
-    # no end yet) and is not consulted for the untimed types, where the SDK
-    # ignores it too.
-    in_progress = end is None and str(record.get("type")) in TIMED_TYPES
+    # from last_feeding, feeds_today and the daily volume.
+    #
+    # The app's `inProgress` flag is consulted when the row carries one, and it is
+    # NOT redundant: a *paused* timer has no end either, and pausing clears the
+    # flag while setting `pauseMillis`. Reading "running" out of a missing end
+    # alone reported every paused sleep as still running, and took the pause
+    # *instant* for an elapsed amount further down. A row with no flag at all (an
+    # older write, a hand-made fixture) keeps the inference.
+    flagged = record.get("inProgress")
+    in_progress = (
+        end is None
+        and str(record.get("type")) in TIMED_TYPES
+        and (flagged is None or coerce_bool(flagged))
+    )
 
     stored_duration = coerce_int(record.get("duration"))
     duration = stored_duration
@@ -144,15 +154,40 @@ def is_running(activity: Mapping[str, Any]) -> bool:
     return bool(activity.get("inProgress")) and activity.get("endMillis") is None
 
 
+def activity_end_millis(activity: Mapping[str, Any], now_millis: int) -> int | None:
+    """When this activity stopped, or the last instant it was still accruing.
+
+    ``None`` means it has no length at all: a point-in-time row — a diaper, a
+    bottle — never carries one.
+
+    A **paused** timer stopped accruing when it was paused, and ``pauseMillis`` is
+    that *instant*, not an amount of time: a window counts the stretch before the
+    pause and nothing after it until the app resumes.
+    """
+    end = coerce_int(activity.get("endMillis"))
+    if end is not None:
+        return end
+    pause = coerce_int(activity.get("pauseMillis"), 0) or 0
+    if is_running(activity):
+        return now_millis
+    if pause and str(activity.get("type")) in TIMED_TYPES:
+        return pause
+    return None
+
+
 def sleep_duration_minutes(activity: Mapping[str, Any], now_millis: int | None = None) -> float | None:
     """Completed duration in minutes, or the elapsed time for a running timer.
 
     A finished activity uses the duration the app stored — the SDK prefers that
     field over the timestamp span, and it is the only one that accounts for
-    pauses the app did not record in ``pauseMillis``. The span (minus
-    ``pauseMillis``) is the fallback for rows that carry no duration. A stored
-    ``0`` is a duration, not a missing value: the SDK's ``duration ?? span``
-    keeps it, so this does too.
+    pauses the app did not record in ``pauseMillis``. The span is the fallback for
+    rows that carry no duration. A stored ``0`` is a duration, not a missing
+    value: the SDK's ``duration ?? span`` keeps it, so this does too.
+
+    For a timer that has not finished, the elapsed time ends at ``now`` — or at the
+    pause, for a paused one, whose ``pauseMillis`` used to be subtracted here as
+    though it were an amount of time, which made every paused sleep zero minutes
+    long.
     """
     start = coerce_int(activity.get("startMillis"))
     if start is None:
@@ -161,13 +196,19 @@ def sleep_duration_minutes(activity: Mapping[str, Any], now_millis: int | None =
     if end is None:
         if now_millis is None:
             return None
-        pause = coerce_int(activity.get("pauseMillis"), 0) or 0
-        return max(0.0, (now_millis - start - pause) / 60000)
+        stopped = activity_end_millis(activity, now_millis)
+        if stopped is None:
+            return None
+        return max(0.0, (stopped - start) / 60000)
     stored = coerce_int(activity.get("storedDuration"))
     if stored is not None:
         return max(0.0, stored / 60000)
-    pause = coerce_int(activity.get("pauseMillis"), 0) or 0
-    return max(0.0, (end - start - pause) / 60000)
+    # The plain span, with no pause subtracted: ``pauseMillis`` is when a pause
+    # happened, not how long it lasted, and a record the app finished while paused
+    # has its end at that same instant — subtracting it would take the whole
+    # session out twice. (A finished record always carries the app's own
+    # ``duration``, so this fallback is for rows that arrived without one.)
+    return max(0.0, (end - start) / 60000)
 
 
 def activity_window_minutes(
@@ -189,11 +230,11 @@ def activity_window_minutes(
     start = coerce_int(activity.get("startMillis"))
     if start is None:
         return 0.0
-    end = coerce_int(activity.get("endMillis"))
+    # A running timer stops at now, a paused one at its pause, and a row with no
+    # length at all has none — see ``activity_end_millis``.
+    end = activity_end_millis(activity, now_millis)
     if end is None:
-        if not is_running(activity):
-            return 0.0
-        end = now_millis
+        return 0.0
     first = max(start, window_start)
     last = min(end, window_end)
     if last <= first:

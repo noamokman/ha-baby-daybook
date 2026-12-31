@@ -215,12 +215,19 @@ def stop_changes(
     stop is reported instead, because left to run it would extend the duration
     without the side totals following — a record claiming a longer session than
     its sides account for.
+
+    "Finished" means *has an end*, not "the flag is clear": a record stopped while
+    paused keeps ``pauseMillis``, so a guard that only looked at the flag and the
+    pause would let a second stop through on exactly the record whose end was
+    clamped to the pause the first time.
     """
     start = _millis(record, "startMillis")
     pause = _millis(record, "pauseMillis")
     running = native_flag(record.get("inProgress"))
-    if not running and not pause:
+    if _end_millis(record) is not None:
         raise ActionError("This activity is already finished")
+    if not running and not pause:
+        raise ActionError("This activity is not running")
 
     end = now_millis() if end_millis is None else int(end_millis)
     if end < start:
@@ -234,7 +241,11 @@ def stop_changes(
     sided = str(record.get("type")) in SIDED_TYPES and side in SIDES
     left = _millis(record, "leftDuration")
     right = _millis(record, "rightDuration")
-    if sided and end - start < left + right:
+    # A `both` session credits the same stretch to each side, so the two numbers
+    # are not disjoint intervals and adding them would say the session is longer
+    # than it was: there, the larger of them is what has already been credited.
+    credited = max(left, right) if side == "both" else left + right
+    if sided and end - start < credited:
         # The end cannot fall before the time already credited to the sides: the
         # record would claim a session shorter than what it says was fed.
         raise ActionError("The end is before the time already recorded for the sides")
@@ -247,7 +258,7 @@ def stop_changes(
     }
 
     if sided:
-        elapsed = max(0, end - start - left - right)
+        elapsed = max(0, end - start - credited)
         if side in ("left", "both"):
             changes["leftDuration"] = left + elapsed
         if side in ("right", "both"):

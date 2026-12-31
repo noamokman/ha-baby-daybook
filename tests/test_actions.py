@@ -540,6 +540,54 @@ def test_a_finished_activity_cannot_be_stopped_again():
         stop_changes(stopped, end_millis=START + 1_200_000)
 
 
+def test_a_record_stopped_while_paused_cannot_be_stopped_again():
+    """It keeps ``pauseMillis``, so a flag-and-pause guard alone lets it through.
+
+    The first stop clamps the end to the pause; a second stop can then move that
+    end later, extending a session that had already finished.
+    """
+    built = running()
+    paused = merged(built, pause_changes(built, pause_millis=START + 1_200_000))
+    stopped = merged(paused, stop_changes(paused, end_millis=START + 600_000))
+    assert stopped["endMillis"] == START + 600_000
+
+    with pytest.raises(ActionError):
+        stop_changes(stopped, end_millis=START + 2_400_000)
+
+
+def test_a_both_side_session_is_not_read_as_twice_as_long_as_it_was():
+    """Both sides of a ``both`` session are the *same* stretch, not two.
+
+    Adding them says a 20-minute pump lasted 40, which would reject a perfectly
+    valid stop.
+    """
+    pumping = {
+        **running(activity_type=TYPE_PUMP, side="both"),
+        "leftDuration": 1_200_000,
+        "rightDuration": 1_200_000,
+    }
+
+    changes = stop_changes(pumping, end_millis=START + 1_200_000)
+
+    assert changes["duration"] == 1_200_000
+    assert changes["leftDuration"] == 1_200_000
+    assert changes["rightDuration"] == 1_200_000
+
+
+def test_a_both_side_stop_credits_the_remaining_stretch_to_each_side():
+    pumping = {
+        **running(activity_type=TYPE_PUMP, side="both"),
+        "leftDuration": 300_000,
+        "rightDuration": 300_000,
+    }
+
+    changes = stop_changes(pumping, end_millis=START + 900_000)
+
+    # Each side ends up holding the whole session, which is what the phone shows.
+    assert changes["leftDuration"] == 900_000
+    assert changes["rightDuration"] == 900_000
+
+
 def test_an_end_before_the_time_already_recorded_for_the_sides_is_refused():
     """The sides cannot account for more time than the session contains."""
     feeding = {**running(activity_type=TYPE_BREASTFEEDING, side="right"), "leftDuration": 1_200_000}
