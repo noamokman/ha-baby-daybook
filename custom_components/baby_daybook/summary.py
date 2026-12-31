@@ -19,6 +19,7 @@ from .activities import (
     is_running,
     normalize_activities,
     sleep_duration_minutes,
+    sleep_overlap_minutes,
 )
 from .const import (
     TYPE_BOTTLE,
@@ -278,14 +279,20 @@ def _fill_sleep(
         and (coerce_int(item.get("startMillis")) or 0) < today_end
     ]
     summary.naps_today = len(todays)
-    total = 0.0
-    counted = False
-    for item in todays:
-        duration = sleep_duration_minutes(item, now_millis)
-        if duration is not None:
-            total += duration
-            counted = True
-    summary.sleep_today_hours = round(total / 60, 2) if counted else 0.0
+
+    # "Sleep today" counts the part of each sleep that falls inside the local
+    # day, the way the app's own card does: the stretch of last night's sleep
+    # before midnight belongs to yesterday, the stretch after it to today. Adding
+    # up whole sessions that *started* today read 0 h at 06:30 with the baby
+    # asleep since 20:30, where the app showed 6 h 31 min.
+    summary.sleep_today_hours = round(
+        sum(
+            sleep_overlap_minutes(item, today_start, today_end, now_millis)
+            for item in sleeps
+        )
+        / 60,
+        2,
+    )
 
 
 def _classify_sleep_kind(

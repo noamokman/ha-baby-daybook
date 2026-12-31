@@ -65,7 +65,7 @@ One device per baby; entity ids are `…_<baby>_<sensor>`, e.g. `sensor.adam_nex
 | `binary_sensor.…_sleeping_now` | occupancy | On while a *sleeping* timer is running. Attributes: `asleep_since`, `sleep_kind` (`nap`/`night`), `next_nap_wake_up`, `predicted_bedtime` |
 | `sensor.…_last_sleep_started` | timestamp | When the most recent sleep started |
 | `sensor.…_last_sleep_duration` | duration (min) | Duration of the last **completed** sleep |
-| `sensor.…_sleep_today` | duration (h) | Total sleep logged today (a running timer counts up to now) |
+| `sensor.…_sleep_today` | duration (h) | Sleep that falls inside today, the way the app's own card counts it: the part of last night after midnight counts, and a running timer counts up to now |
 | `sensor.…_naps_today` | — | Sleeps started today |
 | `sensor.…_next_nap_starts` | timestamp | Start of the next predicted nap (the in-progress one while asleep) |
 | `sensor.…_next_nap_wake_up` | timestamp | End of that nap — **the projected wake-up while he is asleep** |

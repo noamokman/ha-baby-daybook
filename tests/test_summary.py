@@ -173,6 +173,39 @@ def test_yesterdays_sleep_does_not_count_towards_today():
     assert result.last_sleep_started.day == 25
 
 
+def test_sleep_today_counts_the_part_of_last_night_that_is_today():
+    """A night sleep that ran past midnight counts from 00:00, as the app does."""
+    result = summary(
+        activities=[
+            activity("sleeping", at(20, 30, day=25), at(7, 0, day=26)),
+            activity("sleeping", at(12, 5), at(14, 5)),
+        ]
+    )
+    assert result.naps_today == 1
+    assert result.sleep_today_hours == 9.0
+
+
+def test_sleep_today_clips_a_running_night_at_now():
+    result = summary(activities=[activity("sleeping", at(20, 46, day=25), inProgress=1, endMillis=0)])
+    assert result.sleeping_now is True
+    # 20:46 yesterday -> 12:30 now; only 00:00 -> 12:30 of that is today.
+    assert result.sleep_today_hours == 12.5
+
+
+def test_sleep_today_counts_tonights_night_up_to_now():
+    result = build_summary(
+        ADAM,
+        activities=[
+            activity("sleeping", at(12, 0), at(14, 0)),
+            activity("sleeping", at(20, 30), inProgress=1, endMillis=0),
+        ],
+        now=datetime(2026, 12, 26, 23, 0, tzinfo=TZ),
+        tz=TZ,
+    )
+    # The 2 h nap plus the 2.5 h the night has run so far.
+    assert result.sleep_today_hours == 4.5
+
+
 def test_feeding_diaper_temperature_and_medication():
     result = summary(
         activities=[
