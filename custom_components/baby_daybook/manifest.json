@@ -5,9 +5,9 @@
   "config_flow": true,
   "documentation": "https://github.com/noamokman/ha-baby-daybook",
   "integration_type": "hub",
-  "iot_class": "cloud_polling",
+  "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/noamokman/ha-baby-daybook/issues",
   "quality_scale": "bronze",
   "requirements": [],
-  "version": "0.2.0"
+  "version": "0.3.0"
 }
