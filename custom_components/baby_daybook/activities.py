@@ -29,7 +29,9 @@ from typing import Any
 from .const import FEEDING_TYPES, TIMED_TYPES, TYPE_DIAPER, TYPE_SLEEPING
 
 __all__ = [
+    "activity_in_window",
     "activity_moment",
+    "activity_window_minutes",
     "coerce_bool",
     "coerce_int",
     "day_bounds",
@@ -205,6 +207,59 @@ def sleep_overlap_minutes(
         if stored is not None:
             return stored
     return (last - first) / 60000
+
+
+def activity_in_window(
+    activity: Mapping[str, Any],
+    window_start: int,
+    window_end: int,
+    now_millis: int,
+) -> bool:
+    """Whether this activity falls inside ``[window_start, window_end)``.
+
+    A timed row is tested by its span, so a sleep that began before the window
+    and is still running inside it counts — the same reading the app's own "sleep
+    today" card takes, and the reason this is not a test on ``startMillis``. A
+    row that never carries an end (a diaper, a bottle) is its own moment, and
+    counts when that moment is inside the window.
+    """
+    start = coerce_int(activity.get("startMillis"))
+    if start is None:
+        return False
+    end = coerce_int(activity.get("endMillis"))
+    if end is None and is_running(activity):
+        end = now_millis
+    if end is None:
+        return window_start <= start < window_end
+    return start < window_end and end > window_start
+
+
+def activity_window_minutes(
+    activity: Mapping[str, Any],
+    window_start: int,
+    window_end: int,
+    now_millis: int,
+) -> float:
+    """Minutes of this activity that fall inside the window, for any type.
+
+    Sleep keeps its own rule (``sleep_overlap_minutes``: a stored duration when
+    the whole sleep is inside, so pauses the app did not record stay excluded);
+    anything else is clipped by its timestamps. A point-in-time row has no length
+    and contributes nothing to a window — it is listed, not timed.
+    """
+    if is_sleep(activity):
+        return sleep_overlap_minutes(activity, window_start, window_end, now_millis)
+    start = coerce_int(activity.get("startMillis"))
+    if start is None:
+        return 0.0
+    end = coerce_int(activity.get("endMillis"))
+    if end is None:
+        if not is_running(activity):
+            return 0.0
+        end = now_millis
+    first = max(start, window_start)
+    last = min(end, window_end)
+    return max(0.0, (last - first) / 60000)
 
 
 def activity_moment(activity: Mapping[str, Any]) -> datetime | None:

@@ -16,6 +16,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_component import DATA_INSTANCES
+from homeassistant.helpers.typing import ConfigType
 
 from .api import BabyDaybookApi, BabyDaybookAuthError, BabyDaybookError, BabyDaybookSession
 from .const import (
@@ -32,6 +33,7 @@ from .coordinator import (
     BabyDaybookCoordinator,
     cannot_read_issue_prefix,
 )
+from .services import async_setup_services, async_unload_services
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -110,6 +112,17 @@ def scope_matches_entry(entry: BabyDaybookConfigEntry) -> bool:
     anything the entry no longer asks for.
     """
     return _setup_snapshot(entry) == entry.runtime_data.setup_snapshot
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up the integration's domain.
+
+    Home Assistant calls this once, before any entry: the services live on the
+    domain rather than on an entry, so two accounts (two entries) share one
+    registration and the handler resolves which one a call is about.
+    """
+    async_setup_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
@@ -200,6 +213,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry)
     if unloaded:
         # The streams are background tasks of this entry; nothing else stops them.
         await entry.runtime_data.coordinator.async_shutdown()
+        # The service is the domain's, so it goes when the last entry does.
+        # Checked against the *other* loaded entries: this one's own state during
+        # its unload is not something to build the decision on.
+        remaining = [
+            other
+            for other in hass.config_entries.async_loaded_entries(DOMAIN)
+            if other.entry_id != entry.entry_id
+        ]
+        if not remaining:
+            async_unload_services(hass)
     return unloaded
 
 

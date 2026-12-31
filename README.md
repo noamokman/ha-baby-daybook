@@ -180,6 +180,46 @@ The interval in *Configure* → options is the **reconcile** clock now, not a po
 flow also exposes a **nap-count override** for the prediction, in case the app's
 `sleepPredictionNapCount` disagrees with what your baby actually does.
 
+## Services
+
+### `baby_daybook.get_history`
+
+Answers what the app's log holds for a period, out of the log the integration already keeps in
+memory (the last 14 days). It reads and writes nothing, so it needs no extra setup — and it is
+read-only by nature, which is why a call has to ask for its answer (`return_response`, or
+`response_variable` in an automation).
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `baby` | no | Name or uid of the baby. Only needed when the account follows more than one. |
+| `activity` | no | `diaper`, `sleep`, `breastfeeding` or `bottle`. Every kind when left out. |
+| `days` | no | How far back to reach when no `start` is given. Defaults to 30; the log we hold is 14. |
+| `start` / `end` | no | The period's bounds. `end` defaults to now; `start` to the oldest row we hold. |
+
+A period is a **window, not a filter on when a row started**: a sleep that began at 20:27 and ran past
+midnight counts towards today, the way the app's own daily cards count it. Each row therefore reports
+both its own length (`minutes` — the app's stored duration, so pauses stay excluded) and how much of
+it falls inside the window (`minutes_in_window`). An answer that had to reach further back than the
+log we hold says so with `truncated: true`, rather than looking like an empty period.
+
+```yaml
+- action: baby_daybook.get_history
+  data:
+    activity: sleep
+    start: "2026-12-30T00:00:00+02:00"
+  response_variable: history
+- action: notify.persistent_notification
+  data:
+    message: >-
+      {{ history.totals.sleep.count }} sleeps,
+      {{ (history.totals.sleep.minutes / 60) | round(1) }} h between
+      {{ history.start }} and {{ history.end }}.
+```
+
+The response is `baby`, `baby_uid`, `start`, `end`, `retention_days`, `truncated`, `count`, `totals`
+(per activity: `count` and `minutes`) and `activities` — each with `uid`, `type`, `activity`, `start`,
+`end`, `in_progress`, `minutes` and `minutes_in_window`.
+
 ## Troubleshooting
 
 * **"Incorrect email or password"** — if you sign in to the app with Google, Facebook or Apple, that

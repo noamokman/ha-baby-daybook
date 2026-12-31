@@ -124,3 +124,22 @@ COLLECTION_GROWTH: Final = "growth"
 COLLECTION_TEETHING: Final = "teething"
 COLLECTION_DAILY_NOTES: Final = "dailyNotes"
 COLLECTION_DA_TYPES: Final = "daTypes"
+
+# ---------------------------------------------------------------------------
+# Services
+# ---------------------------------------------------------------------------
+SERVICE_GET_HISTORY: Final = "get_history"
+
+# What a caller names an activity, and the app's own type id it stands for. A
+# service takes the name; the log carries the id.
+SERVICE_ACTIVITIES: Final = {
+    "diaper": TYPE_DIAPER,
+    "sleep": TYPE_SLEEPING,
+    "breastfeeding": TYPE_BREASTFEEDING,
+    "bottle": TYPE_BOTTLE,
+}
+
+# How long a history answer reaches back when the caller does not say. Anything
+# longer than the window we hold is answered with what there is, and says so.
+HISTORY_DEFAULT_DAYS: Final = 30
+
