@@ -142,4 +142,9 @@ SERVICE_ACTIVITIES: Final = {
 # How long a history answer reaches back when the caller does not say. Anything
 # longer than the window we hold is answered with what there is, and says so.
 HISTORY_DEFAULT_DAYS: Final = 30
+# The upper bound on a history lookback, matching the selector in services.yaml.
+# The selector only guides the UI: a YAML or programmatic call can send anything,
+# and a lookback large enough to run off the start of the calendar raises
+# OverflowError out of the subtraction rather than answering or refusing.
+HISTORY_MAX_DAYS: Final = 365
 

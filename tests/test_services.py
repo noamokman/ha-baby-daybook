@@ -14,11 +14,12 @@ and a fixture that arrived pre-normalised hid that once already.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import ClassVar
 from zoneinfo import ZoneInfo
 
 import pytest
+import voluptuous as vol
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -30,6 +31,7 @@ from custom_components.baby_daybook.const import (
     CONF_REFRESH_TOKEN,
     CONF_USER_ID,
     DOMAIN,
+    HISTORY_MAX_DAYS,
     SERVICE_GET_HISTORY,
 )
 from custom_components.baby_daybook.coordinator import BabyData
@@ -321,6 +323,25 @@ async def test_a_row_straddling_the_oldest_edge_of_the_window_is_still_held(
     assert response["count"] == 1
     assert response["activities"][0]["uid"] == "edge"
     assert response["activities"][0]["minutes_in_window"] == pytest.approx(60, abs=0.1)
+
+
+async def test_a_lookback_a_date_cannot_hold_is_refused(hass, monkeypatch, rows):
+    """`days` is bounded by the schema, and the arithmetic under it is guarded.
+
+    The selector in ``services.yaml`` caps the number at 365 for the UI only: a
+    YAML or programmatic call can send anything. Unbounded, a huge lookback raised
+    ``OverflowError`` out of the subtraction — an unexpected error rather than an
+    answer or a refusal.
+    """
+    await setup_entry(hass, monkeypatch, api_class=RowsApi)
+
+    with pytest.raises(vol.Invalid):
+        await _call(hass, days=HISTORY_MAX_DAYS + 1)
+
+    # And a lookback the schema allows still underflows from an `end` near the
+    # start of the calendar, so the subtraction itself has to answer for that.
+    with pytest.raises(ServiceValidationError):
+        await _call(hass, end=datetime(1, 1, 5, tzinfo=UTC), days=HISTORY_MAX_DAYS)
 
 
 async def test_start_after_end_is_refused(hass, monkeypatch, rows):

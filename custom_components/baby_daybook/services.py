@@ -35,6 +35,7 @@ from .const import (
     ACTIVITY_RETENTION_DAYS,
     DOMAIN,
     HISTORY_DEFAULT_DAYS,
+    HISTORY_MAX_DAYS,
     SERVICE_ACTIVITIES,
     SERVICE_GET_HISTORY,
 )
@@ -58,7 +59,7 @@ GET_HISTORY_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_BABY): cv.string,
         vol.Optional(ATTR_ACTIVITY): vol.In(sorted(SERVICE_ACTIVITIES)),
-        vol.Optional(ATTR_DAYS): vol.All(vol.Coerce(int), vol.Range(min=1)),
+        vol.Optional(ATTR_DAYS): vol.All(vol.Coerce(int), vol.Range(min=1, max=HISTORY_MAX_DAYS)),
         vol.Optional(ATTR_START): cv.datetime,
         vol.Optional(ATTR_END): cv.datetime,
     }
@@ -180,8 +181,17 @@ def _window(call: ServiceCall, now: datetime) -> tuple[datetime, datetime, bool]
     else:
         # `days` is a lookback from the END of the window, not from now: an `end`
         # in the past with `days=1` asks for the day before that, and ignoring it
-        # answered a fortnight instead.
-        start = end - timedelta(days=int(call.data.get(ATTR_DAYS, HISTORY_DEFAULT_DAYS)))
+        # answered a fortnight instead. The schema bounds `days`, but a legitimately
+        # sized lookback from an `end` near the start of the calendar still runs off
+        # it — arithmetic that cannot be done is a refusal, not a traceback.
+        try:
+            start = end - timedelta(
+                days=int(call.data.get(ATTR_DAYS, HISTORY_DEFAULT_DAYS))
+            )
+        except OverflowError as err:
+            raise ServiceValidationError(
+                f"`{ATTR_END}` minus `{ATTR_DAYS}` days is not a date this system can hold"
+            ) from err
     # Compared as instants, not as wall times: through a DST fall-back the local
     # clock repeats an hour, and "01:45 then 01:15" is half an hour forward.
     if start.timestamp() >= end.timestamp():
