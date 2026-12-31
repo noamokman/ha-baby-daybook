@@ -371,7 +371,9 @@ async def test_a_date_the_local_zone_cannot_hold_is_refused(hass, monkeypatch, r
 
         # The same year-1 instant is representable ahead of UTC, which is the
         # point: the date is not impossible, its conversion is what cannot be done.
-        assert (await _call(hass, start=year_one))["count"] == 3
+        # `end` is the fixture's, not "now": the rows include today's 07:00 and
+        # 08:00, so a default end would make the count depend on the run time.
+        assert (await _call(hass, start=year_one, end=TODAY["end"]))["count"] == 3
     finally:
         dt_util.set_default_time_zone(original)
 

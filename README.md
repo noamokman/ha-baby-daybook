@@ -194,7 +194,7 @@ read-only by nature, which is why a call has to ask for its answer (`return_resp
 | `baby` | no | Name or uid of the baby. Only needed when the account follows more than one. |
 | `activity` | no | `diaper`, `sleep`, `breastfeeding` or `bottle`. Every kind when left out. |
 | `days` | no | How far back to reach when no `start` is given. Defaults to 30; the log we hold is 14. |
-| `start` / `end` | no | The period's bounds. `end` defaults to now; `start` to the oldest row we hold. |
+| `start` / `end` | no | The period's bounds. `end` defaults to now; `start` to `days` before `end` (30 by default), clamped to what we hold. |
 
 A period is a **window, not a filter on when a row started**: a sleep that began at 20:27 and ran past
 midnight counts towards today, the way the app's own daily cards count it. Each row therefore reports
@@ -202,10 +202,11 @@ both its own length (`minutes` — the app's stored duration, so pauses stay exc
 it falls inside the window (`minutes_in_window`). An answer that had to reach further back than the
 log we hold says so with `truncated: true`, rather than looking like an empty period.
 
-While the log is **held** — the stream dropped or a read failed, so the last good rows are what we
-have — the answer says so with `data_stale: true` and `data_stale_since` (when the payload stopped
-being current), the same fields the entities publish. Without them an outage and a genuinely quiet
-period both look like `count: 0`.
+While the payload is **held** — the activity stream dropped, or the poll's read of the baby failed — the
+answer says so with `data_stale: true` and `data_stale_since` (when it stopped being current), the same
+fields the entities publish. Note this is about the payload as a whole: growth, teeth and daily notes
+are a separate cache, so a metadata read that fails sets the flag while the rows below are still the
+current ones. Without the flag a held log and a genuinely quiet period both look like `count: 0`.
 
 ```yaml
 - action: baby_daybook.get_history
