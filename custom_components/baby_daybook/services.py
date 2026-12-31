@@ -160,10 +160,22 @@ def _resolve_baby(hass: HomeAssistant, call: ServiceCall) -> tuple[BabyData, str
 
 
 def _aware(value: datetime) -> datetime:
-    """A service datetime: the local zone when it carries none."""
+    """A service datetime: the local zone when it carries none.
+
+    Converting to the local zone can run off the calendar on its own — the first
+    instant of year 1 in a zone behind UTC, the last of 9999 in one ahead of it —
+    so a date this instance cannot hold is refused here rather than raising out of
+    the service call.
+    """
     if value.tzinfo is None:
         return value.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
-    return dt_util.as_local(value)
+    try:
+        return dt_util.as_local(value)
+    except OverflowError as err:
+        raise ServiceValidationError(
+            f"{value.isoformat()} is not a date this system can hold in "
+            f"{dt_util.DEFAULT_TIME_ZONE}"
+        ) from err
 
 
 def _window(call: ServiceCall, now: datetime) -> tuple[datetime, datetime, bool]:
@@ -285,6 +297,12 @@ async def _async_get_history(hass: HomeAssistant, call: ServiceCall) -> dict[str
         bucket["count"] += 1
         bucket["minutes"] = round(bucket["minutes"] + activity["minutes_in_window"], 2)
 
+    # Whether what answered is the log as it stands or the last good read of it.
+    # The entities publish these; without them here a call during an outage answers
+    # `count: 0` with nothing to distinguish that from a quiet period. The clock
+    # itself is untouched by `now`, so "we hold nothing newer than 06:12" is
+    # exactly what a caller needs to decide whether to trust the answer.
+    held_since = payload_held_since(baby)
     return {
         "baby": baby.name,
         "baby_uid": uid,
@@ -292,6 +310,8 @@ async def _async_get_history(hass: HomeAssistant, call: ServiceCall) -> dict[str
         "end": dt_util.as_local(end).isoformat(),
         "retention_days": ACTIVITY_RETENTION_DAYS,
         "truncated": truncated,
+        "data_stale": held_since is not None,
+        "data_stale_since": held_since.isoformat() if held_since else None,
         "count": len(activities),
         "totals": totals,
         "activities": activities,

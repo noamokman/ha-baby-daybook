@@ -202,6 +202,11 @@ both its own length (`minutes` — the app's stored duration, so pauses stay exc
 it falls inside the window (`minutes_in_window`). An answer that had to reach further back than the
 log we hold says so with `truncated: true`, rather than looking like an empty period.
 
+While the log is **held** — the stream dropped or a read failed, so the last good rows are what we
+have — the answer says so with `data_stale: true` and `data_stale_since` (when the payload stopped
+being current), the same fields the entities publish. Without them an outage and a genuinely quiet
+period both look like `count: 0`.
+
 ```yaml
 - action: baby_daybook.get_history
   data:
@@ -219,9 +224,9 @@ log we hold says so with `truncated: true`, rather than looking like an empty pe
 `totals` only carries the activities that were found, so a template reads it with
 `.get('sleep', {})` — a window with no sleeps has no `sleep` key at all.
 
-The response is `baby`, `baby_uid`, `start`, `end`, `retention_days`, `truncated`, `count`, `totals`
-(per activity: `count` and `minutes`) and `activities` — each with `uid`, `type`, `activity`, `start`,
-`end`, `in_progress`, `minutes` and `minutes_in_window`.
+The response is `baby`, `baby_uid`, `start`, `end`, `retention_days`, `truncated`, `data_stale`,
+`data_stale_since`, `count`, `totals` (per activity: `count` and `minutes`) and `activities` — each
+with `uid`, `type`, `activity`, `start`, `end`, `in_progress`, `minutes` and `minutes_in_window`.
 
 ## Troubleshooting
 

@@ -344,6 +344,64 @@ async def test_a_lookback_a_date_cannot_hold_is_refused(hass, monkeypatch, rows)
         await _call(hass, end=datetime(1, 1, 5, tzinfo=UTC), days=HISTORY_MAX_DAYS)
 
 
+async def test_a_date_the_local_zone_cannot_hold_is_refused(hass, monkeypatch, rows):
+    """Converting to the local zone runs off the calendar on its own.
+
+    A lookback is not the only impossible date: the first instant of year 1 in a
+    zone behind UTC, and the last of 9999 in one ahead of it, overflow the
+    conversion — before any subtraction happens.
+    """
+    await setup_entry(hass, monkeypatch, api_class=RowsApi)
+    year_one = datetime(1, 1, 1, tzinfo=UTC)
+    end_of_time = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
+    today = datetime(2026, 6, 1, tzinfo=UTC)
+
+    # The zone is process-global, so it is put back however this ends.
+    original = dt_util.get_default_time_zone()
+    try:
+        # Behind UTC, the first instant of year 1 underflows.
+        dt_util.set_default_time_zone(ZoneInfo("America/New_York"))
+        with pytest.raises(ServiceValidationError):
+            await _call(hass, start=year_one, end=today)
+
+        # Ahead of it, the last of 9999 overflows.
+        dt_util.set_default_time_zone(ZoneInfo("Asia/Jerusalem"))
+        with pytest.raises(ServiceValidationError):
+            await _call(hass, end=end_of_time)
+
+        # The same year-1 instant is representable ahead of UTC, which is the
+        # point: the date is not impossible, its conversion is what cannot be done.
+        assert (await _call(hass, start=year_one))["count"] == 3
+    finally:
+        dt_util.set_default_time_zone(original)
+
+
+async def test_a_held_log_says_so(hass, monkeypatch, rows):
+    """A held payload must not read as a quiet period.
+
+    When the stream drops or a read fails the last good rows still answer, so a
+    window with nothing in it and a window that could not be read both come back as
+    `count: 0`. The entities publish `data_stale`/`data_stale_since` for exactly
+    that; an automation reading the service has to get them too.
+    """
+    entry = await setup_entry(hass, monkeypatch, api_class=RowsApi)
+
+    fresh = await _call(hass, **TODAY)
+    assert fresh["data_stale"] is False
+    assert fresh["data_stale_since"] is None
+
+    held_since = dt_util.utcnow() - timedelta(minutes=25)
+    entry.runtime_data.coordinator.data.babies[ADAM["uid"]].stream_stale_since = (
+        held_since
+    )
+
+    held = await _call(hass, **TODAY)
+    assert held["data_stale"] is True
+    assert datetime.fromisoformat(held["data_stale_since"]) == held_since
+    # The last good rows are still the answer — the flag is what reports that.
+    assert held["count"] == 3
+
+
 async def test_start_after_end_is_refused(hass, monkeypatch, rows):
     await setup_entry(hass, monkeypatch, api_class=RowsApi)
 
