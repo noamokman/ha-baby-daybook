@@ -14,6 +14,7 @@ from . import (
 )
 from .api import account_email_redacted
 from .const import CONF_BABIES, CONF_EMAIL
+from .coordinator import payload_held_since
 
 TO_REDACT = {
     "accessToken",
@@ -73,6 +74,7 @@ async def async_get_config_entry_diagnostics(
                     for activity in baby.activities[-50:]
                 ],
             }
+        held_since = payload_held_since(baby)
         babies.append(
             {
                 "baby_uid": uid,
@@ -84,8 +86,11 @@ async def async_get_config_entry_diagnostics(
                 if baby.metadata_fetched_at
                 else None,
                 # A held payload must be identifiable in a support download too,
-                # not only in the entity attributes.
-                "data_stale_since": baby.stale_since.isoformat() if baby.stale_since else None,
+                # not only in the entity attributes — and through the same
+                # timestamp the entities report, so a hold the stream alone
+                # caused (``stream_stale_since``) shows up here as well instead
+                # of reading as current.
+                "data_stale_since": held_since.isoformat() if held_since else None,
                 "prediction_input": prediction_input,
                 "prediction_output": summary.prediction if summary else None,
                 "prediction_error": summary.prediction_error if summary else None,

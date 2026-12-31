@@ -9,7 +9,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import baby_is_still_selected
 from .const import ATTRIBUTION, DOMAIN, MANUFACTURER, MODEL
-from .coordinator import BabyData, BabyDaybookCoordinator
+from .coordinator import BabyData, BabyDaybookCoordinator, payload_held_since
 from .summary import BabySummary
 
 
@@ -82,9 +82,10 @@ class BabyDaybookEntity(CoordinatorEntity[BabyDaybookCoordinator]):
         baby = self.baby
         if baby is None:
             return {}
+        held_since = payload_held_since(baby)
         return {
-            "data_stale": baby.stale_since is not None,
-            "data_stale_since": baby.stale_since.isoformat() if baby.stale_since else None,
+            "data_stale": held_since is not None,
+            "data_stale_since": held_since.isoformat() if held_since else None,
         }
 
     def _prediction_attributes(self) -> dict[str, Any]:

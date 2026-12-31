@@ -144,6 +144,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
             hass,
             api=api,
             session=session,
+            websession=websession,
+            entry=entry,
             baby_uids=list(entry.data.get(CONF_BABIES, [])),
             all_babies=bool(entry.data.get(CONF_ALL_BABIES, False)),
             nap_count_override=options.get(CONF_NAP_COUNT),
@@ -163,6 +165,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
 
         if _setup_snapshot(entry) == setup_snapshot:
             break
+        # The entry changed while the first refresh ran, so this candidate is
+        # thrown away and another one is built. Its streams are already running —
+        # for the scope this attempt started from — and nothing else will stop
+        # them: unload cleans up whatever the entry ends up holding, which is the
+        # *next* coordinator. Shut it down before retrying.
+        await coordinator.async_shutdown()
         _LOGGER.debug(
             "Baby Daybook: the entry changed while the first refresh ran, setting up from it"
         )
@@ -188,7 +196,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
 
 async def async_unload_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
     """Unload a config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        # The streams are background tasks of this entry; nothing else stops them.
+        await entry.runtime_data.coordinator.async_shutdown()
+    return unloaded
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> None:

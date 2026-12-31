@@ -2265,3 +2265,57 @@ async def test_a_failed_membership_read_leaves_a_trimmed_payload(hass, monkeypat
     # The failure still propagates: the poll reports it and the entities go
     # unavailable, which is what tells the operator the payload is not current.
     assert entry.runtime_data.coordinator.last_update_success is False
+
+
+async def test_authentication_recovery_does_not_undo_a_stream_removal(hass, monkeypatch):
+    """The recovery commit is built before the reads too, so it preserves them."""
+    removed = str(ACTIVITIES[-1]["uid"])
+
+    class StreamRemovingApi(FakeApi):
+        """A removal lands on the live payload while the metadata read is open."""
+
+        coordinator: ClassVar[BabyDaybookCoordinator | None] = None
+        on_fire: ClassVar[bool] = False
+
+        async def async_list_growth(self, session, baby_uid):
+            if not StreamRemovingApi.on_fire:
+                return await FakeApi.async_list_growth(self, session, baby_uid)
+            live = StreamRemovingApi.coordinator.data.babies[baby_uid]
+            # What a stream event does: mutate the payload in place, mid-poll.
+            live.activities = [
+                row for row in live.activities if str(row.get("uid")) != removed
+            ]
+            raise BabyDaybookAuthError("the session expired")
+
+    entry = await setup_entry(hass, monkeypatch, api_class=StreamRemovingApi)
+    coordinator = entry.runtime_data.coordinator
+    StreamRemovingApi.coordinator = coordinator
+    baby = coordinator.data.babies[ADAM["uid"]]
+    # The stream owns this baby's log, and the metadata cache is due, so the
+    # metadata read is the await the removal lands in.
+    baby.stream_live = True
+    baby.metadata_fetched_at = None
+    StreamRemovingApi.on_fire = True
+
+    await _refresh(entry, hass)
+
+    after = coordinator.data.babies[ADAM["uid"]]
+    assert coordinator.last_update_success is False
+    # The row the stream removed during the poll is still gone: the recovery
+    # payload is not allowed to restore the pre-await copy of the log.
+    assert removed not in {str(row.get("uid")) for row in after.activities}
+    assert after.stream_live is True
+
+
+async def test_diagnostics_report_a_stream_only_hold(hass, monkeypatch):
+    """A hold the stream alone caused has to be visible in a support download."""
+    entry = await setup_entry(hass, monkeypatch)
+    baby = entry.runtime_data.coordinator.data.babies[ADAM["uid"]]
+    held = dt_util.utcnow()
+    baby.stream_stale_since = held
+    baby.stale_since = None
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+
+    exported = diagnostics["babies"][0]
+    assert exported["data_stale_since"] == held.isoformat()

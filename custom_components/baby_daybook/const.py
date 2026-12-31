@@ -50,7 +50,12 @@ CONF_ALL_BABIES: Final = "all_babies"
 CONF_POLL_INTERVAL: Final = "poll_interval"
 CONF_NAP_COUNT: Final = "nap_count"
 
-DEFAULT_POLL_INTERVAL: Final = 60
+# The activity log is no longer polled: each baby's ``dailyActions`` collection is
+# held on a Firestore Listen stream. This interval is the *reconcile* clock for
+# the things the stream does not carry — the membership list and a baby's growth,
+# teething and daily notes — so it can be long. It keeps the option's key so
+# existing entries keep their setting.
+DEFAULT_POLL_INTERVAL: Final = 1800
 MIN_POLL_INTERVAL: Final = 30
 MAX_POLL_INTERVAL: Final = 3600
 
