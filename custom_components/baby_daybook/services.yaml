@@ -1,0 +1,25 @@
+# The integration's services. `get_history` answers out of the log the
+# coordinator already holds, so it needs nothing switched on and writes nothing.
+get_history:
+  fields:
+    baby:
+      selector:
+        text:
+    activity:
+      selector:
+        select:
+          options: [diaper, sleep, breastfeeding, bottle]
+    days:
+      default: 30
+      selector:
+        number:
+          min: 1
+          max: 365
+          unit_of_measurement: d
+          mode: box
+    start:
+      selector:
+        datetime:
+    end:
+      selector:
+        datetime:

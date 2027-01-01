@@ -139,5 +139,33 @@
         "name": "Last daily note"
       }
     }
+  },
+  "services": {
+    "get_history": {
+      "name": "Get history",
+      "description": "Answer what the app's log holds for a period, out of the log this integration already keeps.",
+      "fields": {
+        "baby": {
+          "name": "Baby",
+          "description": "Name or id of the baby. Only needed when the account follows more than one."
+        },
+        "activity": {
+          "name": "Activity",
+          "description": "Only this kind of activity. Every kind when left out."
+        },
+        "days": {
+          "name": "Days",
+          "description": "How far back to reach, when no start is given."
+        },
+        "start": {
+          "name": "Start",
+          "description": "Start of the period."
+        },
+        "end": {
+          "name": "End",
+          "description": "End of the period. Now when left out."
+        }
+      }
+    }
   }
 }

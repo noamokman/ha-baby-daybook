@@ -16,6 +16,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_component import DATA_INSTANCES
+from homeassistant.helpers.typing import ConfigType
 
 from .api import BabyDaybookApi, BabyDaybookAuthError, BabyDaybookError, BabyDaybookSession
 from .const import (
@@ -32,6 +33,7 @@ from .coordinator import (
     BabyDaybookCoordinator,
     cannot_read_issue_prefix,
 )
+from .services import async_setup_services, async_unload_services
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -112,8 +114,25 @@ def scope_matches_entry(entry: BabyDaybookConfigEntry) -> bool:
     return _setup_snapshot(entry) == entry.runtime_data.setup_snapshot
 
 
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up the integration's domain.
+
+    Home Assistant calls this once, before any entry: the services live on the
+    domain rather than on an entry, so two accounts (two entries) share one
+    registration and the handler resolves which one a call is about.
+    """
+    async_setup_services(hass)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
     """Set up Baby Daybook from a config entry."""
+    # Registered here as well as in ``async_setup``: a *reload* (an options save,
+    # say) tears the entry down and builds it again without re-running the
+    # domain's setup, so a service removed with the last entry would otherwise
+    # stay missing until Home Assistant restarted. Idempotent, so the ordinary
+    # first setup is unaffected.
+    async_setup_services(hass)
     session = BabyDaybookSession(
         entry.data[CONF_REFRESH_TOKEN], user_id=str(entry.data.get(CONF_USER_ID, ""))
     )
@@ -187,6 +206,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) 
     # forwarding has to start its reload immediately, not after they return.
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Registered again, after the forward rather than only at the top of setup:
+    # another entry's unload removes the service when it finds no *other loaded*
+    # entry, and an entry that is still setting up does not count as loaded. So a
+    # second account being set up while the first is removed would leave the
+    # service gone — with B completing setup and never putting it back. Calling it
+    # here closes that window; it is idempotent, so the ordinary path is a no-op.
+    async_setup_services(hass)
     # Anything saved between the last check and the listener landing is still
     # only sitting in the entry: set up again, from what it now says. The
     # listener may already have scheduled this same save, so this is deduplicated.
@@ -200,6 +226,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry)
     if unloaded:
         # The streams are background tasks of this entry; nothing else stops them.
         await entry.runtime_data.coordinator.async_shutdown()
+        # The service is the domain's, so it goes when the last entry does.
+        # Checked against the *other* loaded entries: this one's own state during
+        # its unload is not something to build the decision on.
+        remaining = [
+            other
+            for other in hass.config_entries.async_loaded_entries(DOMAIN)
+            if other.entry_id != entry.entry_id
+        ]
+        if not remaining:
+            async_unload_services(hass)
     return unloaded
 
 
