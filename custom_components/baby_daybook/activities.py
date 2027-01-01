@@ -275,13 +275,18 @@ def activity_in_window(
     today" card takes, and the reason this is not a test on ``startMillis``. A
     row that never carries an end (a diaper, a bottle) is its own moment, and
     counts when that moment is inside the window.
+
+    The end is ``activity_end_millis`` — the same one ``activity_window_minutes``
+    counts — so a row can never be kept and then count zero minutes, or dropped by
+    one and counted by the other. That matters for a **paused** row above all: it
+    has no ``endMillis`` and is not running, but its end is the instant it was
+    paused, so a sleep that began before the window and was paused inside it still
+    belongs to the window.
     """
     start = coerce_int(activity.get("startMillis"))
     if start is None:
         return False
-    end = coerce_int(activity.get("endMillis"))
-    if end is None and is_running(activity):
-        end = now_millis
+    end = activity_end_millis(activity, now_millis)
     if end is None:
         return window_start <= start < window_end
     return start < window_end and end > window_start

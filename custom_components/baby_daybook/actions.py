@@ -191,6 +191,22 @@ def is_open(record: Mapping[str, Any]) -> bool:
     return native_flag(record.get("inProgress")) and _end_millis(record) is None
 
 
+def _credited_to_sides(record: Mapping[str, Any]) -> int:
+    """The time the side totals already account for.
+
+    A ``both`` session credits the same stretch to each side, so the two numbers
+    are not disjoint intervals and adding them would say the session is longer than
+    it was: there, the larger of them is what has been credited. Otherwise they are
+    disjoint and sum. One rule, because ``stop_changes`` and ``pause_changes`` both
+    have to refuse a write that contradicts it.
+    """
+    left = _millis(record, "leftDuration")
+    right = _millis(record, "rightDuration")
+    if str(record.get("side") or "") == "both":
+        return max(left, right)
+    return left + right
+
+
 def stop_changes(
     record: Mapping[str, Any],
     *,
@@ -244,7 +260,7 @@ def stop_changes(
     # A `both` session credits the same stretch to each side, so the two numbers
     # are not disjoint intervals and adding them would say the session is longer
     # than it was: there, the larger of them is what has already been credited.
-    credited = max(left, right) if side == "both" else left + right
+    credited = _credited_to_sides(record)
     if sided and end - start < credited:
         # The end cannot fall before the time already credited to the sides: the
         # record would claim a session shorter than what it says was fed.
@@ -278,12 +294,27 @@ def pause_changes(
     ``pauseMillis``, and the next stop clamps the end to it — writing an activity
     that finished before it began, which every reader then takes for a timer still
     running.
+
+    It is also validated against the time already credited to the sides. Starting on
+    the left, switching to the right after twenty minutes and then pausing at ten
+    would otherwise be accepted, and the record would hold twenty minutes fed against
+    ten minutes of session: the next stop clamps its end to the pause and then
+    refuses, because the sides account for more time than the record contains — a
+    session that can no longer be stopped.
     """
     if not is_open(record):
         raise ActionError("Only a running activity can be paused")
     pause = now_millis() if pause_millis is None else int(pause_millis)
-    if pause < _millis(record, "startMillis"):
+    start = _millis(record, "startMillis")
+    if pause < start:
         raise ActionError("An activity cannot be paused before it started")
+    side = str(record.get("side") or "")
+    if str(record.get("type")) in SIDED_TYPES and side in SIDES:
+        credited = _credited_to_sides(record)
+        if pause - start < credited:
+            raise ActionError(
+                "The pause is before the time already recorded for the sides"
+            )
     return {
         "pauseMillis": pause,
         "inProgress": False,
@@ -407,7 +438,16 @@ def retime_changes(
     current_end = _end_millis(record)
     end = current_end if end_millis is None else int(end_millis)
     if end is None:
-        return changes  # a running record: the start is all there is to move
+        # A running record: the start is all there is to move. A *paused* one is not
+        # quite running for this purpose — its end, when the next stop clamps to it,
+        # is the pause instant — so a start moved to or past that instant would write
+        # a record whose end precedes its start.
+        pause = _millis(record, "pauseMillis")
+        if pause and started >= pause:
+            raise ActionError(
+                "An activity cannot start at or after the time it was paused"
+            )
+        return changes
     if end < started:
         raise ActionError("An activity cannot end before it starts")
 
@@ -424,7 +464,14 @@ def retime_changes(
         left = _millis(record, "leftDuration")
         right = _millis(record, "rightDuration")
         side = str(record.get("side") or "")
-        if side in ("left", "right"):
+        if side == "both":
+            # Both sides were fed at once, so each holds the session's whole length
+            # rather than a partition of it — the rule ``_credited_to_sides``
+            # follows. Applying the partition below would leave each side claiming
+            # half of a session that no longer runs that long.
+            changes["leftDuration"] = duration
+            changes["rightDuration"] = duration
+        elif side in ("left", "right"):
             # Keep left + right == duration without inventing a side that was
             # never used: the side being fed when the session ended absorbs the
             # difference, and only if it cannot — a correction shorter than the

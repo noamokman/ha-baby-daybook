@@ -679,3 +679,60 @@ def test_a_correction_shorter_than_the_other_side_shrinks_that_side_too():
     assert stored["rightDuration"] == 0  # the side being fed is exhausted first
     assert stored["leftDuration"] == 600_000
     assert stored["leftDuration"] + stored["rightDuration"] == stored["duration"]
+
+
+def test_a_pause_before_the_time_already_fed_is_refused():
+    """A pause earlier than what the sides already account for cannot be stopped.
+
+    Start on the left, switch right after twenty minutes, then pause at ten: the
+    record would hold twenty minutes fed against ten minutes of session, and the
+    next stop — whose end is clamped to the pause — would refuse, because the sides
+    account for more time than the record contains.
+    """
+    feeding = {
+        **running(activity_type=TYPE_BREASTFEEDING, side="right"),
+        "leftDuration": 1_200_000,
+    }
+
+    with pytest.raises(ActionError):
+        pause_changes(feeding, pause_millis=START + 600_000)
+
+    # At the credited time, and after it, pausing is still the ordinary case.
+    changes = pause_changes(feeding, pause_millis=START + 1_200_000)
+    assert changes["pauseMillis"] == START + 1_200_000
+
+
+def test_a_paused_record_cannot_be_retimed_past_its_pause():
+    """Its end is the pause instant, so a start after that ends before it begins."""
+    paused = {**running(), "pauseMillis": START + 600_000, "inProgress": False}
+
+    with pytest.raises(ActionError):
+        retime_changes(paused, start_millis=START + 1_200_000)
+
+    # Moving the start earlier only lengthens the stretch before the pause.
+    changes = retime_changes(paused, start_millis=START - 600_000)
+    assert changes["startMillis"] == START - 600_000
+
+
+def test_retiming_a_both_session_moves_both_sides_with_it():
+    """Each side holds the whole session, so shortening it shortens both.
+
+    The partition rule is for sides fed one after the other; applied to a `both`
+    session it would leave each side claiming half of a session that no longer runs
+    that long.
+    """
+    stopped = {
+        **record(activity_type=TYPE_PUMP, side="both"),
+        "endMillis": START + 600_000,
+        "duration": 600_000,
+        "leftDuration": 600_000,
+        "rightDuration": 600_000,
+    }
+
+    stored = merged(
+        stopped, retime_changes(stopped, start_millis=START, end_millis=START + 300_000)
+    )
+
+    assert stored["duration"] == 300_000
+    assert stored["leftDuration"] == 300_000
+    assert stored["rightDuration"] == 300_000
