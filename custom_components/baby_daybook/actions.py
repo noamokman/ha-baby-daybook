@@ -207,6 +207,20 @@ def _credited_to_sides(record: Mapping[str, Any]) -> int:
     return left + right
 
 
+def _credited_if_sided(record: Mapping[str, Any]) -> int | None:
+    """What this record's side totals account for, or ``None`` if it has no sides.
+
+    The three writes that can move a session's edges against that figure — a stop, a
+    pause, and a correction — all have to refuse one that leaves the sides claiming
+    more time than the session contains, so the question "is this record sided, and
+    by how much" is asked in one place.
+    """
+    side = str(record.get("side") or "")
+    if str(record.get("type")) not in SIDED_TYPES or side not in SIDES:
+        return None
+    return _credited_to_sides(record)
+
+
 def stop_changes(
     record: Mapping[str, Any],
     *,
@@ -254,14 +268,10 @@ def stop_changes(
         end = min(end, pause)
 
     side = str(record.get("side") or "")
-    sided = str(record.get("type")) in SIDED_TYPES and side in SIDES
     left = _millis(record, "leftDuration")
     right = _millis(record, "rightDuration")
-    # A `both` session credits the same stretch to each side, so the two numbers
-    # are not disjoint intervals and adding them would say the session is longer
-    # than it was: there, the larger of them is what has already been credited.
-    credited = _credited_to_sides(record)
-    if sided and end - start < credited:
+    credited = _credited_if_sided(record)
+    if credited is not None and end - start < credited:
         # The end cannot fall before the time already credited to the sides: the
         # record would claim a session shorter than what it says was fed.
         raise ActionError("The end is before the time already recorded for the sides")
@@ -273,7 +283,7 @@ def stop_changes(
         "updatedMillis": now_millis() if now is None else int(now),
     }
 
-    if sided:
+    if credited is not None:
         elapsed = max(0, end - start - credited)
         if side in ("left", "both"):
             changes["leftDuration"] = left + elapsed
@@ -308,13 +318,11 @@ def pause_changes(
     start = _millis(record, "startMillis")
     if pause < start:
         raise ActionError("An activity cannot be paused before it started")
-    side = str(record.get("side") or "")
-    if str(record.get("type")) in SIDED_TYPES and side in SIDES:
-        credited = _credited_to_sides(record)
-        if pause - start < credited:
-            raise ActionError(
-                "The pause is before the time already recorded for the sides"
-            )
+    credited = _credited_if_sided(record)
+    if credited is not None and pause - start < credited:
+        raise ActionError(
+            "The pause is before the time already recorded for the sides"
+        )
     return {
         "pauseMillis": pause,
         "inProgress": False,
@@ -439,14 +447,21 @@ def retime_changes(
     end = current_end if end_millis is None else int(end_millis)
     if end is None:
         # A running record: the start is all there is to move. A *paused* one is not
-        # quite running for this purpose — its end, when the next stop clamps to it,
-        # is the pause instant — so a start moved to or past that instant would write
-        # a record whose end precedes its start.
+        # quite running for this purpose — the next stop clamps its end to the pause —
+        # so a start at or past that instant writes an end before the start, and one
+        # late enough to leave less than the sides already account for writes a
+        # session that can no longer be stopped: the stop's own check would refuse.
         pause = _millis(record, "pauseMillis")
-        if pause and started >= pause:
-            raise ActionError(
-                "An activity cannot start at or after the time it was paused"
-            )
+        if pause:
+            if started >= pause:
+                raise ActionError(
+                    "An activity cannot start at or after the time it was paused"
+                )
+            credited = _credited_if_sided(record)
+            if credited is not None and pause - started < credited:
+                raise ActionError(
+                    "The start leaves less time than is already recorded for the sides"
+                )
         return changes
     if end < started:
         raise ActionError("An activity cannot end before it starts")

@@ -736,3 +736,27 @@ def test_retiming_a_both_session_moves_both_sides_with_it():
     assert stored["duration"] == 300_000
     assert stored["leftDuration"] == 300_000
     assert stored["rightDuration"] == 300_000
+
+
+def test_a_paused_record_cannot_be_retimed_to_leave_less_than_its_sides():
+    """A pause freezes the span, so a start moved forward can shrink it too far.
+
+    Start on the left, switch to the right after twenty minutes, pause at thirty,
+    then move the start to fifteen: the pause check passes — the start is still
+    before the pause — but the record now holds twenty minutes fed against a
+    fifteen-minute session, and every stop refuses. The same trap as pausing too
+    early, one step later.
+    """
+    feeding = {
+        **running(activity_type=TYPE_BREASTFEEDING, side="right"),
+        "pauseMillis": START + 1_800_000,
+        "inProgress": False,
+        "leftDuration": 1_200_000,
+    }
+
+    with pytest.raises(ActionError):
+        retime_changes(feeding, start_millis=START + 900_000)  # 15 min of session
+
+    # Twenty-five minutes before the pause still covers the twenty fed.
+    changes = retime_changes(feeding, start_millis=START + 300_000)
+    assert changes["startMillis"] == START + 300_000
