@@ -23,3 +23,41 @@ get_history:
     end:
       selector:
         datetime:
+
+# The write services. Registered whatever the options say, and refusing with the
+# way to switch them on rather than "service not found" — an automation can name
+# one once and be told what is missing. Read-only stays the default.
+log_diaper:
+  fields:
+    baby:
+      selector:
+        text:
+    kind:
+      required: true
+      selector:
+        select:
+          options: [wet, dirty, mixed]
+    minutes_ago:
+      selector:
+        number:
+          min: 0
+          max: 1440
+          unit_of_measurement: min
+          mode: box
+    at:
+      selector:
+        datetime:
+
+# Starting or stopping a sleep names no time: it is happening now, and "now" is
+# what lets the handler look at the server before it writes.
+fell_asleep:
+  fields:
+    baby:
+      selector:
+        text:
+
+woke_up:
+  fields:
+    baby:
+      selector:
+        text:

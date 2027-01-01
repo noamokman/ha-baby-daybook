@@ -148,3 +148,36 @@ HISTORY_DEFAULT_DAYS: Final = 30
 # OverflowError out of the subtraction rather than answering or refusing.
 HISTORY_MAX_DAYS: Final = 365
 
+# ---------------------------------------------------------------------------
+# Writing to the log
+# ---------------------------------------------------------------------------
+#
+# Read-only is the default and stays the default: an account writes to the baby's
+# real log only when its options say so. That is the difference between a mistake
+# here being an error and a mistake being a row a parent has to notice and delete.
+
+CONF_ENABLE_WRITES: Final = "enable_writes"
+DEFAULT_ENABLE_WRITES: Final = False
+
+SERVICE_LOG_DIAPER: Final = "log_diaper"
+SERVICE_FELL_ASLEEP: Final = "fell_asleep"
+SERVICE_WOKE_UP: Final = "woke_up"
+
+# The app's own diaper kinds, as the two flags every reader of a diaper row uses.
+# `mixed` is both flags rather than a third kind — the phone's own reader has no
+# third state to render.
+DIAPER_KINDS: Final = {
+    "wet": (True, False),
+    "dirty": (False, True),
+    "mixed": (True, True),
+}
+
+# How far back a request may reach with ``minutes_ago``. Past a day we cannot
+# verify what it is talking about — the log we hold is a fortnight but the app's
+# own day-based screens are not — and a mistyped number would write a row in the
+# wrong place rather than fail.
+MAX_MINUTES_AGO: Final = 24 * 60
+# How far a correction may move an end. Beyond this we are guessing, and the
+# phone app's own correction UI offers nothing like it.
+MAX_CORRECTION_MINUTES: Final = 3 * 60
+

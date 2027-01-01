@@ -43,12 +43,13 @@
     "step": {
       "init": {
         "title": "Baby Daybook options",
-        "description": "Sleep prediction works for ages {min_age}-{max_age} months, matching the app's own schedules. Override the nap count only if the app's setting looks wrong. \"Follow every baby\" includes babies the account gains later.",
+        "description": "Sleep prediction works for ages {min_age}-{max_age} months, matching the app's own schedules. Override the nap count only if the app's setting looks wrong. \"Follow every baby\" includes babies the account gains later. \"Write to the log\" lets Home Assistant write to the baby's real log; it is off unless you turn it on.",
         "data": {
           "poll_interval": "Reconcile interval (seconds)",
           "nap_count": "Nap count override",
           "all_babies": "Follow every baby",
-          "babies": "Babies to expose"
+          "babies": "Babies to expose",
+          "enable_writes": "Write to the log"
         }
       }
     },
@@ -164,6 +165,48 @@
         "end": {
           "name": "End",
           "description": "End of the period. Now when left out."
+        }
+      }
+    },
+    "log_diaper": {
+      "name": "Log a diaper change",
+      "description": "Write a diaper change to the app's log. This account must have \"Write to the log\" turned on.",
+      "fields": {
+        "baby": {
+          "name": "Baby",
+          "description": "Name or id of the baby. Only needed when the account follows more than one."
+        },
+        "kind": {
+          "name": "Kind",
+          "description": "Wet, dirty, or both."
+        },
+        "minutes_ago": {
+          "name": "Minutes ago",
+          "description": "When it happened, this many minutes back. Now when left out."
+        },
+        "at": {
+          "name": "At",
+          "description": "When it happened. Give this or minutes_ago, not both."
+        }
+      }
+    },
+    "fell_asleep": {
+      "name": "Fell asleep",
+      "description": "Start the sleep timer. Refused when a sleep is already running — so a timer started on the phone is never logged twice.",
+      "fields": {
+        "baby": {
+          "name": "Baby",
+          "description": "Name or id of the baby. Only needed when the account follows more than one."
+        }
+      }
+    },
+    "woke_up": {
+      "name": "Woke up",
+      "description": "End the sleep that is running, as the server has it at the moment of the call.",
+      "fields": {
+        "baby": {
+          "name": "Baby",
+          "description": "Name or id of the baby. Only needed when the account follows more than one."
         }
       }
     }

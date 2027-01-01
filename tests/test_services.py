@@ -28,11 +28,15 @@ from custom_components.baby_daybook.const import (
     ACTIVITY_RETENTION_DAYS,
     CONF_ALL_BABIES,
     CONF_BABIES,
+    CONF_ENABLE_WRITES,
     CONF_REFRESH_TOKEN,
     CONF_USER_ID,
     DOMAIN,
     HISTORY_MAX_DAYS,
+    SERVICE_FELL_ASLEEP,
     SERVICE_GET_HISTORY,
+    SERVICE_LOG_DIAPER,
+    SERVICE_WOKE_UP,
 )
 from custom_components.baby_daybook.coordinator import BabyData
 from custom_components.baby_daybook.services import _freshness
@@ -656,3 +660,173 @@ async def test_an_entry_setting_up_puts_the_service_back_if_another_removes_it(
 
     assert hass.services.has_service(DOMAIN, SERVICE)
     assert (await _call(hass, **TODAY))["count"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Writing to the log
+# ---------------------------------------------------------------------------
+
+# A sleep the phone started: no end, the flag set, running since last night.
+RUNNING_SLEEP = {
+    "uid": "s-running",
+    "type": "sleeping",
+    "startMillis": at(-1, 20),
+    "endMillis": 0,
+    "inProgress": 1,
+    "duration": 0,
+}
+
+
+async def _write(hass, service: str, **data):
+    """Call a write service the way an automation does."""
+    return await hass.services.async_call(DOMAIN, service, data, blocking=True)
+
+
+def _commits(api_class=RowsApi):
+    """Every write the fake API was asked to make, oldest first."""
+    return api_class.instances[-1].commits
+
+
+async def test_a_write_is_refused_while_the_account_is_read_only(hass, monkeypatch, rows):
+    """Read-only is the default, and the refusal points at the way out.
+
+    The last assertion is the one that matters: a refusal that wrote the row
+    anyway would pass a test that only looked at the exception.
+    """
+    await setup_entry(hass, monkeypatch, api_class=RowsApi)
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _write(hass, SERVICE_LOG_DIAPER, kind="wet")
+    assert "read-only" in str(err.value)
+
+    with pytest.raises(ServiceValidationError):
+        await _write(hass, SERVICE_FELL_ASLEEP)
+    with pytest.raises(ServiceValidationError):
+        await _write(hass, SERVICE_WOKE_UP)
+
+    assert _commits() == []
+
+
+async def test_logging_a_diaper_writes_one_record_in_the_apps_shape(
+    hass, monkeypatch, rows
+):
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+
+    before = int(dt_util.utcnow().timestamp() * 1000)
+    await _write(hass, SERVICE_LOG_DIAPER, kind="mixed")
+    after = int(dt_util.utcnow().timestamp() * 1000)
+
+    assert len(_commits()) == 1
+    path, write = _commits()[0]
+    fields = write["fields"]
+    assert path == f"babyData/babyUid_{ADAM['uid']}/dailyActions/{fields['uid']}"
+    assert fields["type"] == "diaper_change"
+    # `mixed` is both flags, which is how the app's own reader shows it.
+    assert fields["pee"] is True
+    assert fields["poo"] is True
+    assert fields["inProgress"] is False
+    assert before <= fields["startMillis"] <= after
+    # A create asserts that it is one, so a uid collision fails rather than merges.
+    assert write["exists"] is False
+
+
+async def test_a_diaper_can_be_logged_a_stated_time_ago(hass, monkeypatch, rows):
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+
+    before = int(dt_util.utcnow().timestamp() * 1000)
+    await _write(hass, SERVICE_LOG_DIAPER, kind="wet", minutes_ago=30)
+
+    fields = _commits()[0][1]["fields"]
+    assert before - 30 * 60_000 <= fields["startMillis"] <= before - 30 * 60_000 + 2_000
+
+
+async def test_a_time_given_twice_and_a_time_in_the_future_are_refused(
+    hass, monkeypatch, rows
+):
+    """Both ways of naming a time at once is a contradiction, not a preference."""
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _write(
+            hass,
+            SERVICE_LOG_DIAPER,
+            kind="wet",
+            minutes_ago=5,
+            at=dt_util.now(),
+        )
+    assert "not both" in str(err.value)
+
+    with pytest.raises(ServiceValidationError):
+        await _write(
+            hass,
+            SERVICE_LOG_DIAPER,
+            kind="wet",
+            at=dt_util.now() + timedelta(hours=1),
+        )
+
+    assert _commits() == []
+
+
+async def test_a_timer_that_is_already_running_is_read_from_the_server(
+    hass, monkeypatch, rows
+):
+    """The guard reads the server, not the coordinator, before it writes.
+
+    The running sleep is put on the *server* after setup, so the coordinator has
+    never seen it — which is exactly the phone-started-a-timer-seconds-ago case
+    the card asks about. A guard that consulted the coordinator would let both of
+    these through.
+    """
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+    monkeypatch.setattr(RowsApi, "rows", with_svt([dict(RUNNING_SLEEP)]))
+    assert RowsApi.instances[-1].commits == []
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _write(hass, SERVICE_FELL_ASLEEP)
+    assert "already asleep" in str(err.value) or "has been asleep" in str(err.value)
+    # It read the log to find that out, and wrote nothing.
+    assert RowsApi.instances[-1].listing_calls
+    assert _commits() == []
+
+
+async def test_waking_up_ends_the_sleep_the_server_says_is_running(
+    hass, monkeypatch, rows
+):
+    """A stop ends *that* row: same document, end filled in, flag cleared."""
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+    monkeypatch.setattr(RowsApi, "rows", with_svt([dict(RUNNING_SLEEP)]))
+
+    await _write(hass, SERVICE_WOKE_UP)
+
+    assert len(_commits()) == 1
+    path, write = _commits()[0]
+    assert path == f"babyData/babyUid_{ADAM['uid']}/dailyActions/{RUNNING_SLEEP['uid']}"
+    fields = write["fields"]
+    assert fields["inProgress"] is False
+    assert fields["endMillis"] > RUNNING_SLEEP["startMillis"]
+    assert fields["duration"] == fields["endMillis"] - RUNNING_SLEEP["startMillis"]
+    # A change to a record that exists is merged, so fields we did not name stay.
+    assert write["merge"] is True
+    assert write["exists"] is None
+
+
+async def test_waking_up_with_no_running_sleep_is_refused(hass, monkeypatch, rows):
+    """The night's sleep in the fixtures is over; waking up has nothing to end."""
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _write(hass, SERVICE_WOKE_UP)
+    assert "not asleep" in str(err.value)
+    assert _commits() == []

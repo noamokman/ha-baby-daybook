@@ -17,11 +17,13 @@ from .const import (
     CONF_ALL_BABIES,
     CONF_BABIES,
     CONF_EMAIL,
+    CONF_ENABLE_WRITES,
     CONF_NAP_COUNT,
     CONF_PASSWORD,
     CONF_POLL_INTERVAL,
     CONF_REFRESH_TOKEN,
     CONF_USER_ID,
+    DEFAULT_ENABLE_WRITES,
     DEFAULT_POLL_INTERVAL,
     DOMAIN,
     MAX_POLL_INTERVAL,
@@ -254,6 +256,16 @@ class BabyDaybookOptionsFlow(OptionsFlow):
         ]
 
         schema: dict[Any, Any] = {
+            # The headline setting, and the only one that can change the baby's
+            # real log: read-only is what this integration does unless someone
+            # deliberately turns this on. A plain default, not a suggested value —
+            # an untouched checkbox submitting False is exactly right here.
+            vol.Optional(
+                CONF_ENABLE_WRITES,
+                default=entry.options.get(
+                    CONF_ENABLE_WRITES, DEFAULT_ENABLE_WRITES
+                ),
+            ): selector.BooleanSelector(),
             vol.Optional(
                 CONF_POLL_INTERVAL,
                 default=entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL),

@@ -151,7 +151,21 @@ class FakeApi:
         self.growth_calls = 0
         self.collection_calls = 0
         self.profile_calls: list[str] = []
+        # Every write this fake was asked to make: the document path, the fields,
+        # and whether it was masked or asserted to be a create. A refusal that
+        # still wrote would show up here, which is why the tests assert on this
+        # rather than only on the end state.
+        self.commits: list[tuple[str, dict]] = []
         FakeApi.instances.append(self)
+
+    async def async_commit(
+        self, session, document_path, record, *, merge=True, exists=None
+    ):
+        """Record a write rather than sending it."""
+        self.commits.append(
+            (document_path, {"fields": dict(record), "merge": merge, "exists": exists})
+        )
+        return {"writeResults": [{"updateTime": "2026-12-31T00:00:00Z"}]}
 
     async def async_list_baby_uids(self, session):
         return [str(baby["uid"]) for baby in self.babies]
@@ -193,7 +207,9 @@ class FakeApi:
         return []
 
 
-async def setup_entry(hass, monkeypatch, api_class=FakeApi, **data_overrides):
+async def setup_entry(
+    hass, monkeypatch, api_class=FakeApi, *, options=None, **data_overrides
+):
     # The integration derives "today" and the sleep schedule from Home
     # Assistant's configured time zone (see sleep.py's module docstring). The
     # fixture data is Jerusalem-local, so configure HA to match.
@@ -208,6 +224,10 @@ async def setup_entry(hass, monkeypatch, api_class=FakeApi, **data_overrides):
             CONF_BABIES: [ADAM["uid"]],
             **data_overrides,
         },
+        # Options the entry starts with — `enable_writes` lives here, not in the
+        # data, so a test that wants writes has to say so explicitly. That is the
+        # point of the gate: the default entry cannot write.
+        options=dict(options or {}),
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)

@@ -1,9 +1,11 @@
 """The services this integration offers.
 
-Only ``get_history`` lives here for now. It answers out of the log the
-coordinator already holds, so it needs no write path and nothing switched on —
-which is why it can ship before the write layer does. The write services (and
-the switch that enables them) arrive with that layer.
+``get_history`` answers out of the log the coordinator already holds, so it needs
+no write path and nothing switched on. The write services live here too, and they
+do the opposite: they reach the server, and only for an account whose options say
+writes are allowed. Keeping both in one module is deliberate — the resolution of
+"which baby is this about, and which entry answers for it" is the same question
+either way, and a write must not resolve it differently from a read.
 """
 
 from __future__ import annotations
@@ -24,24 +26,39 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
+from .actions import ActionError, build_record, now_millis, stop_changes
 from .activities import (
     activity_in_window,
     activity_window_minutes,
     is_running,
+    is_sleep,
     normalize_activities,
     sleep_duration_minutes,
 )
+from .api import daily_action_path
 from .const import (
     ACTIVITY_RETENTION_DAYS,
+    CONF_ENABLE_WRITES,
+    DEFAULT_ENABLE_WRITES,
+    DIAPER_KINDS,
     DOMAIN,
     HISTORY_DEFAULT_DAYS,
     HISTORY_MAX_DAYS,
+    MAX_MINUTES_AGO,
     SERVICE_ACTIVITIES,
+    SERVICE_FELL_ASLEEP,
     SERVICE_GET_HISTORY,
+    SERVICE_LOG_DIAPER,
+    SERVICE_WOKE_UP,
+    TYPE_DIAPER,
+    TYPE_SLEEPING,
 )
 from .coordinator import payload_held_since
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from . import BabyDaybookConfigEntry
     from .coordinator import BabyData
 
 _LOGGER = logging.getLogger(__name__)
@@ -51,6 +68,9 @@ ATTR_ACTIVITY = "activity"
 ATTR_DAYS = "days"
 ATTR_START = "start"
 ATTR_END = "end"
+ATTR_KIND = "kind"
+ATTR_MINUTES_AGO = "minutes_ago"
+ATTR_AT = "at"
 
 # What the log carries, read back to the name a caller used.
 _ACTIVITY_NAMES = {type_id: name for name, type_id in SERVICE_ACTIVITIES.items()}
@@ -65,6 +85,29 @@ GET_HISTORY_SCHEMA = vol.Schema(
     }
 )
 
+# A write says *when* in one of two ways, never both: how long ago, or the moment
+# itself. `minutes_ago` is what an automation with a delay or a voice intent says
+# ("ten minutes ago"), and `at` is what a template with a timestamp says.
+_WHEN: dict[Any, Any] = {
+    vol.Optional(ATTR_MINUTES_AGO): vol.All(
+        vol.Coerce(int), vol.Range(min=0, max=MAX_MINUTES_AGO)
+    ),
+    vol.Optional(ATTR_AT): cv.datetime,
+}
+
+LOG_DIAPER_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_BABY): cv.string,
+        vol.Required(ATTR_KIND): vol.In(sorted(DIAPER_KINDS)),
+        **_WHEN,
+    }
+)
+
+# Starting or stopping a timer names no time: it is happening now, which is also
+# what makes the read-before-write guard meaningful — "now" is the only moment a
+# phone can have beaten us to.
+TIMER_SCHEMA = vol.Schema({vol.Optional(ATTR_BABY): cv.string})
+
 
 @callback
 def async_setup_services(hass: HomeAssistant) -> None:
@@ -72,6 +115,11 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     Idempotent, and registered for the DOMAIN rather than for one entry: two
     accounts are two entries, and the handler resolves which one a call is about.
+
+    The write services are registered whatever the options say. A service that came
+    and went with a setting could not be referred to by an automation that is only
+    *sometimes* valid, and a caller would get "service not found" rather than an
+    explanation; registered always, they refuse with the way to switch them on.
     """
     if hass.services.has_service(DOMAIN, SERVICE_GET_HISTORY):
         return
@@ -84,13 +132,37 @@ def async_setup_services(hass: HomeAssistant) -> None:
         # nothing to gain, and HA says so rather than returning silently.
         supports_response=SupportsResponse.ONLY,
     )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_LOG_DIAPER,
+        functools.partial(_async_log_diaper, hass),
+        schema=LOG_DIAPER_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_FELL_ASLEEP,
+        functools.partial(_async_fell_asleep, hass),
+        schema=TIMER_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_WOKE_UP,
+        functools.partial(_async_woke_up, hass),
+        schema=TIMER_SCHEMA,
+    )
 
 
 @callback
 def async_unload_services(hass: HomeAssistant) -> None:
     """Drop the services, once no entry is left to answer for."""
-    if hass.services.has_service(DOMAIN, SERVICE_GET_HISTORY):
-        hass.services.async_remove(DOMAIN, SERVICE_GET_HISTORY)
+    for service in (
+        SERVICE_GET_HISTORY,
+        SERVICE_LOG_DIAPER,
+        SERVICE_FELL_ASLEEP,
+        SERVICE_WOKE_UP,
+    ):
+        if hass.services.has_service(DOMAIN, service):
+            hass.services.async_remove(DOMAIN, service)
 
 
 def _freshness(baby: BabyData) -> tuple[int, float]:
@@ -105,11 +177,18 @@ def _freshness(baby: BabyData) -> tuple[int, float]:
     return (int(bool(baby.stream_live)), float("inf") if held is None else held.timestamp())
 
 
-def _resolve_baby(hass: HomeAssistant, call: ServiceCall) -> tuple[BabyData, str]:
-    """The one baby this call is about, and its uid.
+def _resolve_baby(
+    hass: HomeAssistant, call: ServiceCall
+) -> tuple[BabyDaybookConfigEntry, BabyData, str]:
+    """The one baby this call is about: its entry, the baby, and its uid.
 
     ``baby`` may be a name or a uid, and may be left out when the account follows
     exactly one baby.
+
+    The **entry** comes back with it because a write needs more than the reading:
+    the options that say whether this account may write at all, and the session and
+    API that reach the server. Resolving both here keeps a write from ever
+    resolving "which baby" differently from a read.
 
     **Two accounts can follow the same baby** — that is supported, and the entry
     for each reads the same log. That is one baby read twice, not an ambiguity, so
@@ -126,7 +205,7 @@ def _resolve_baby(hass: HomeAssistant, call: ServiceCall) -> tuple[BabyData, str
     # is setting up, so a module-level import would be a cycle.
     from . import baby_is_still_selected
 
-    best: dict[str, tuple[tuple[int, float, str], BabyData]] = {}
+    best: dict[str, tuple[tuple[int, float, str], BabyDaybookConfigEntry, BabyData]] = {}
     for entry in hass.config_entries.async_loaded_entries(DOMAIN):
         data = entry.runtime_data.coordinator.data
         if data is None:
@@ -144,19 +223,19 @@ def _resolve_baby(hass: HomeAssistant, call: ServiceCall) -> tuple[BabyData, str
             # copies resolve the same way every time rather than by iteration order.
             rank = (*_freshness(baby), entry.entry_id)
             if uid not in best or rank > best[uid][0]:
-                best[uid] = (rank, baby)
+                best[uid] = (rank, entry, baby)
 
     if not best:
         if wanted:
             raise ServiceValidationError(f"No baby is called {wanted!r}")
         raise ServiceValidationError("Baby Daybook is not set up")
     if len(best) > 1:
-        names = ", ".join(sorted(baby.name for _, baby in best.values()))
+        names = ", ".join(sorted(baby.name for _, _, baby in best.values()))
         raise ServiceValidationError(
             f"More than one baby matches ({names}); name one with `{ATTR_BABY}`"
         )
-    uid, (_, baby) = next(iter(best.items()))
-    return baby, uid
+    uid, (_, entry, baby) = next(iter(best.items()))
+    return entry, baby, uid
 
 
 def _aware(value: datetime) -> datetime:
@@ -267,7 +346,7 @@ async def _async_get_history(hass: HomeAssistant, call: ServiceCall) -> dict[str
     the app's own daily cards count, and each row says how much of it falls
     inside (``minutes_in_window``) beside its own length (``minutes``).
     """
-    baby, uid = _resolve_baby(hass, call)
+    _entry, baby, uid = _resolve_baby(hass, call)
     now = dt_util.now()
     start, end, truncated = _window(call, now)
 
@@ -316,3 +395,177 @@ async def _async_get_history(hass: HomeAssistant, call: ServiceCall) -> dict[str
         "totals": totals,
         "activities": activities,
     }
+
+
+# ---------------------------------------------------------------------------
+# Writing to the log
+# ---------------------------------------------------------------------------
+
+
+def _writes_enabled(entry: BabyDaybookConfigEntry) -> bool:
+    """Whether this account has switched writing on."""
+    return bool((entry.options or {}).get(CONF_ENABLE_WRITES, DEFAULT_ENABLE_WRITES))
+
+
+def _ensure_writes_enabled(entry: BabyDaybookConfigEntry) -> None:
+    """Refuse a write on an account that has not switched writes on.
+
+    Read-only is the default deliberately: this integration reads a baby's real
+    log, where a mistake on the reading side is a wrong number, and a mistake on
+    the writing side is a row a parent has to notice and delete.
+    """
+    if not _writes_enabled(entry):
+        raise ServiceValidationError(
+            "Baby Daybook is read-only for this account: open the integration's "
+            'options, turn on "Write to the log", and try again.'
+        )
+
+
+def _moment(millis: Any) -> str:
+    """A log instant, read back in the local zone — for messages a person reads."""
+    return dt_util.as_local(
+        dt_util.utc_from_timestamp(int(millis) / 1000)
+    ).strftime("%H:%M")
+
+
+def _at_millis(call: ServiceCall) -> int:
+    """When a write that names a time is about, in milliseconds.
+
+    ``minutes_ago`` and ``at`` are alternatives rather than preferences: a caller
+    that sends both is confused about the time, and honouring one would write the
+    row somewhere they did not mean, so it is refused. Past a day back the number
+    is more likely a mistake than an intent — the app's own screens are day-based —
+    and a future time is not a log entry at all.
+    """
+    minutes_ago = call.data.get(ATTR_MINUTES_AGO)
+    at = call.data.get(ATTR_AT)
+    if minutes_ago is not None and at is not None:
+        raise ServiceValidationError(
+            f"Give either `{ATTR_MINUTES_AGO}` or `{ATTR_AT}`, not both"
+        )
+    if at is not None:
+        millis = int(_aware(at).timestamp() * 1000)
+    elif minutes_ago is not None:
+        millis = now_millis() - int(minutes_ago) * 60_000
+    else:
+        millis = now_millis()
+    # A minute of slack: a template that says "now" and a clock that ticks between
+    # the call and this line is not a request to log the future.
+    if millis > now_millis() + 60_000:
+        raise ServiceValidationError("An activity cannot be logged in the future")
+    return millis
+
+
+async def _async_write(
+    entry: BabyDaybookConfigEntry, baby_uid: str, record: Mapping[str, Any]
+) -> None:
+    """Send a new record to the baby's log.
+
+    A create asserts that it *is* one (``exists=False``): the uid is ours and
+    random, so a document already sitting at that path means something is wrong,
+    and refusing beats merging our row into whatever is there.
+    """
+    await entry.runtime_data.api.async_commit(
+        entry.runtime_data.session,
+        daily_action_path(baby_uid, str(record["uid"])),
+        record,
+        exists=False,
+    )
+
+
+async def _async_change(
+    entry: BabyDaybookConfigEntry,
+    baby_uid: str,
+    record: Mapping[str, Any],
+    changes: Mapping[str, Any],
+) -> None:
+    """Apply a change to a record that is already in the log.
+
+    Masked and merged, so only the named fields move and a field the app changed
+    in the meantime is left as it is.
+    """
+    await entry.runtime_data.api.async_commit(
+        entry.runtime_data.session,
+        daily_action_path(baby_uid, str(record["uid"])),
+        changes,
+    )
+
+
+async def _async_running_sleep(
+    entry: BabyDaybookConfigEntry, baby_uid: str
+) -> dict[str, Any] | None:
+    """This baby's running sleep, read from the server *now*.
+
+    Not from the coordinator, and that is the point of it: a phone can start a
+    timer a few seconds before an automation fires, while the coordinator's copy is
+    up to a poll old. A stop written against that view finds nothing running and
+    creates a second sleep; a start written against it adds the duplicate the card
+    asks us to avoid. The cost is one listing, and only when a timer is actually
+    being started or stopped.
+    """
+    rows = await entry.runtime_data.api.async_list_actions(
+        entry.runtime_data.session, baby_uid
+    )
+    for row in normalize_activities(rows):
+        if is_sleep(row) and is_running(row):
+            return row
+    return None
+
+
+async def _async_log_diaper(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Log a diaper change, now or a stated while ago."""
+    entry, _baby, uid = _resolve_baby(hass, call)
+    _ensure_writes_enabled(entry)
+    pee, poo = DIAPER_KINDS[call.data[ATTR_KIND]]
+    record = build_record(
+        activity_type=TYPE_DIAPER,
+        user_uid=entry.runtime_data.session.user_id,
+        baby_uid=uid,
+        start_millis=_at_millis(call),
+        pee=pee,
+        poo=poo,
+    )
+    await _async_write(entry, uid, record)
+    _LOGGER.debug(
+        "Baby Daybook: logged a %s diaper for %s", call.data[ATTR_KIND], uid
+    )
+
+
+async def _async_fell_asleep(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Start the sleep timer — unless this baby is already asleep."""
+    entry, baby, uid = _resolve_baby(hass, call)
+    _ensure_writes_enabled(entry)
+    running = await _async_running_sleep(entry, uid)
+    if running is not None:
+        raise ServiceValidationError(
+            f"{baby.name} has been asleep since {_moment(running.get('startMillis'))}: "
+            f"a second sleep would be a second row. Use `{DOMAIN}.{SERVICE_WOKE_UP}` "
+            "to end this one."
+        )
+    record = build_record(
+        activity_type=TYPE_SLEEPING,
+        user_uid=entry.runtime_data.session.user_id,
+        baby_uid=uid,
+        start_millis=now_millis(),
+        in_progress=True,
+    )
+    await _async_write(entry, uid, record)
+
+
+async def _async_woke_up(hass: HomeAssistant, call: ServiceCall) -> None:
+    """End the sleep that is actually running, per the server."""
+    entry, baby, uid = _resolve_baby(hass, call)
+    _ensure_writes_enabled(entry)
+    running = await _async_running_sleep(entry, uid)
+    if running is None:
+        raise ServiceValidationError(
+            f"{baby.name} is not asleep: there is no running sleep to end."
+        )
+    try:
+        changes = stop_changes(running, end_millis=now_millis())
+    except ActionError as err:
+        # The rules live in ``actions`` and speak in terms of the log; a service
+        # speaks to a person, and HA has one error type for "you asked for
+        # something the integration will not do".
+        raise ServiceValidationError(str(err)) from err
+    await _async_change(entry, uid, running, changes)
