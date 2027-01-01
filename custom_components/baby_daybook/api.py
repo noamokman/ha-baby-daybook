@@ -43,6 +43,8 @@ from .const import (
     SECURE_TOKEN_URL,
 )
 from .firestore import (
+    commit_body,
+    commit_write,
     decode_baby,
     decode_document,
     encode_value,
@@ -158,6 +160,16 @@ def baby_profile(document_id: str, data: Mapping[str, Any]) -> dict[str, Any]:
     if not profile.get("uid"):
         profile["uid"] = baby_uid_from_document_id(document_id)
     return profile
+
+
+def daily_action_path(baby_uid: str, uid: str) -> str:
+    """The document path of one logged record.
+
+    ``babyData/babyUid_<babyUid>/dailyActions/<uid>`` — the app's own layout, and
+    the path a write has to name: Firestore creates the document when the commit
+    reaches a path that has none.
+    """
+    return f"babyData/{baby_document_id(baby_uid)}/{COLLECTION_ACTIONS}/{uid}"
 
 
 def _encode_path(path: str) -> str:
@@ -386,6 +398,53 @@ class BabyDaybookApi:
             # commits as a confirmed drop of a child it is serving.
             raise BabyDaybookApiError(f"{path}: the document response was not a document")
         return document
+
+    async def async_commit(
+        self,
+        session: BabyDaybookSession,
+        document_path: str,
+        record: Mapping[str, Any],
+        *,
+        merge: bool = True,
+        exists: bool | None = None,
+    ) -> dict[str, Any]:
+        """Write one record with ``documents:commit``, returning the write results.
+
+        The body is the one the app's own client sends: a masked update that also
+        creates the document when the path has none, with ``svt`` stamped from
+        the server's clock *by the write itself*. That last part is what puts a
+        row written here on the same footing as one written on the phone — our
+        incremental reads and the live stream both follow ``svt``, so our own
+        change comes back to us through the same door.
+
+        ``exists=False`` makes the write fail rather than land on top of an
+        existing document, which is how a create asserts that it is one.
+
+        The rejections are the read path's: a 401 means Home Assistant has to
+        reauthenticate, and a rules denial is a decision, not a hiccup.
+        """
+        payload = await self._firestore_request(
+            session,
+            "POST",
+            f"{FIRESTORE_URL}:commit",
+            json_body=commit_body(
+                commit_write(document_path, record, merge=merge, exists=exists)
+            ),
+        )
+        if not isinstance(payload, dict):
+            raise BabyDaybookApiError(f"{document_path}: the commit response was not an object")
+        for result in payload.get("writeResults") or []:
+            # A commit answers 200 with a per-write status, so a refusal that is
+            # not an HTTP error still has to be raised rather than returned as a
+            # successful write.
+            status = result.get("status") if isinstance(result, dict) else None
+            if isinstance(status, dict) and status.get("code"):
+                raise BabyDaybookApiError(
+                    f"{document_path}: the write was refused: "
+                    f"{status.get('message') or status['code']}",
+                    code=str(status["code"]),
+                )
+        return payload
 
     async def async_list_collection(
         self,

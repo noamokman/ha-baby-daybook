@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from custom_components.baby_daybook.activities import (
+    activity_in_window,
+    activity_window_minutes,
     coerce_bool,
     is_running,
     normalize_activities,
     normalize_activity,
     sleep_duration_minutes,
+    sleep_overlap_minutes,
 )
 
 
@@ -151,7 +154,43 @@ def test_sleep_duration_minutes_completed_and_running():
     assert sleep_duration_minutes(running) is None
 
 
-def test_pause_millis_are_subtracted():
+def test_a_paused_timer_is_not_running():
+    """Pausing clears the flag and sets ``pauseMillis``; there is no end either.
+
+    Inferring "running" from the missing end alone reported every paused sleep as
+    still running — and then took ``pauseMillis``, an instant, for an elapsed
+    amount.
+    """
+    paused = normalize_activity(
+        {
+            "uid": "a",
+            "type": "sleeping",
+            "startMillis": 0,
+            "pauseMillis": 600_000,
+            "inProgress": 0,
+        }
+    )
+
+    assert paused["inProgress"] is False
+    assert is_running(paused) is False
+    # Ten minutes of sleep happened before the pause, and that is what it counts.
+    assert sleep_duration_minutes(paused, now_millis=5_400_000) == 10.0
+
+
+def test_a_running_row_without_the_flag_still_reads_as_running():
+    """An older write, or a fixture, carries no flag: the inference stands."""
+    activity = normalize_activity({"uid": "a", "type": "sleeping", "startMillis": 0})
+
+    assert is_running(activity) is True
+
+
+def test_a_finished_rows_pause_instant_is_not_subtracted_as_a_duration():
+    """``pauseMillis`` is when the pause happened, not how long it lasted.
+
+    A record the app finished while paused has its end at that same instant, so
+    subtracting it would take the whole session out twice — which is what this
+    used to do, clamping every such row to zero.
+    """
     activity = normalize_activity(
         {
             "uid": "a",
@@ -161,7 +200,34 @@ def test_pause_millis_are_subtracted():
             "pauseMillis": 600_000,
         }
     )
-    assert sleep_duration_minutes(activity) == 90.0
+    assert sleep_duration_minutes(activity) == 100.0
+
+    stopped_while_paused = normalize_activity(
+        {
+            "uid": "b",
+            "type": "sleeping",
+            "startMillis": 0,
+            "endMillis": 600_000,
+            "pauseMillis": 600_000,
+        }
+    )
+    assert sleep_duration_minutes(stopped_while_paused) == 10.0
+
+
+def test_a_paused_timer_counts_only_the_stretch_before_the_pause():
+    """A window counts what happened, not the hours a timer sat paused."""
+    paused = normalize_activity(
+        {
+            "uid": "a",
+            "type": "sleeping",
+            "startMillis": 0,
+            "pauseMillis": 600_000,
+            "inProgress": 0,
+        }
+    )
+
+    # Ten minutes of sleep, then the pause: a window covering all of it counts ten.
+    assert sleep_overlap_minutes(paused, 0, 5_400_000, 5_400_000) == 10.0
 
 
 def test_notes_and_paused_millis_alias_are_accepted():
@@ -169,3 +235,28 @@ def test_notes_and_paused_millis_alias_are_accepted():
         {"uid": "a", "type": "medicine", "startMillis": 0, "notes": "Paracetamol", "pausedMillis": 0}
     )
     assert activity["notes"] == "Paracetamol"
+
+
+def test_a_paused_sleep_that_started_before_the_window_still_counts():
+    """The window's filter and its minutes must agree about a paused row.
+
+    A paused sleep carries no ``endMillis`` and is not running, so an end read off
+    ``endMillis`` alone made it look like a point in time. ``activity_in_window``
+    then dropped a row whose minutes ``activity_window_minutes`` counts — and the
+    history service filters before it totals, so the minutes were lost entirely.
+    """
+    start = 1_000_000
+    paused = {
+        "uid": "s1",
+        "type": "sleeping",
+        "startMillis": start,
+        "pauseMillis": start + 20 * 60_000,
+        "inProgress": 0,
+    }
+    window_start = start + 10 * 60_000
+    window_end = start + 30 * 60_000
+    now = start + 60 * 60_000
+
+    assert activity_in_window(paused, window_start, window_end, now) is True
+    # Ten minutes: the stretch from the window's start up to the pause.
+    assert activity_window_minutes(paused, window_start, window_end, now) == 10.0

@@ -12,14 +12,21 @@ from datetime import UTC, datetime
 
 import pytest
 
+from custom_components.baby_daybook.actions import build_record
 from custom_components.baby_daybook.api import (
     ActionPosition,
     BabyDaybookApi,
     BabyDaybookApiError,
     BabyDaybookAuthError,
     BabyDaybookPermissionError,
+    daily_action_path,
 )
-from custom_components.baby_daybook.const import DOCUMENT_ROOT, MAX_INCREMENT_PAGES
+from custom_components.baby_daybook.const import (
+    DOCUMENT_ROOT,
+    FIRESTORE_URL,
+    MAX_INCREMENT_PAGES,
+    TYPE_DIAPER,
+)
 
 
 class _Session:
@@ -44,18 +51,24 @@ def _api(monkeypatch, error):
     return api
 
 
-# Every read the integration makes, as calls on the client. Built lazily so a
+# Every call the integration makes, as calls on the client. Built lazily so a
 # parametrised run only creates the coroutine it actually awaits.
 def _reads(api, session):
     return {
         "document": lambda: api.async_get_document(session, "babyData/babyUid_adam0001"),
         "collection": lambda: api.async_list_collection(session, "babyData/babyUid_adam0001/growth"),
         "query": lambda: api.async_run_query(session, "babyData/babyUid_adam0001", {}),
+        # A write carries the same bearer token as a read, so it has to answer a
+        # rejection the same way — this is the assertion that keeps the two paths
+        # from drifting apart.
+        "write": lambda: api.async_commit(
+            session, "babyData/babyUid_adam0001/dailyActions/x", {"notes": "n"}
+        ),
     }
 
 
-@pytest.mark.parametrize("read", ["document", "collection", "query"])
-async def test_a_rejected_token_asks_for_reauthentication_on_every_read(monkeypatch, read):
+@pytest.mark.parametrize("read", ["document", "collection", "query", "write"])
+async def test_a_rejected_token_asks_for_reauthentication_on_every_call(monkeypatch, read):
     api = _api(monkeypatch, BabyDaybookApiError("nope", status=401, code="401"))
     calls = _reads(api, _Session())
 
@@ -63,7 +76,7 @@ async def test_a_rejected_token_asks_for_reauthentication_on_every_read(monkeypa
         await calls[read]()
 
 
-@pytest.mark.parametrize("read", ["document", "collection", "query"])
+@pytest.mark.parametrize("read", ["document", "collection", "query", "write"])
 async def test_a_denial_is_not_confused_with_a_throttle(monkeypatch, read):
     denial = _api(monkeypatch, BabyDaybookApiError("no", status=403, code="PERMISSION_DENIED"))
     throttle = _api(
@@ -447,3 +460,124 @@ async def test_a_growth_listing_sorts_times_that_arrive_as_strings(monkeypatch):
     listed = await api.async_list_growth(_Session(), "adam0001")
 
     assert [row["uid"] for row in listed] == ["newer", "older"]
+
+
+# ---------------------------------------------------------------------------
+# Writes
+# ---------------------------------------------------------------------------
+
+
+def _capturing_api(monkeypatch, response=None):
+    """An api that records the request it was asked to make, and answers."""
+    api = BabyDaybookApi(None)
+    calls: list[dict] = []
+
+    async def _json(method, url, *, headers=None, params=None, json_body=None):
+        calls.append({"method": method, "url": url, "params": params, "json_body": json_body})
+        if response is not None:
+            return response
+        return {"writeResults": [{"updateTime": "2026-12-31T07:00:00.000000Z"}]}
+
+    async def _headers(session):
+        return {}
+
+    monkeypatch.setattr(api, "_request_json", _json)
+    monkeypatch.setattr(api, "_auth_headers", _headers)
+    return api, calls
+
+
+def _a_diaper(uid="deadbeefdeadbeefdeadbeefdeadbeef"):
+    return build_record(
+        activity_type=TYPE_DIAPER,
+        user_uid="user-123",
+        baby_uid="adam0001",
+        start_millis=1_750_000_000_000,
+        uid=uid,
+        pee=True,
+    )
+
+
+async def test_a_write_commits_to_the_document_the_app_uses(monkeypatch):
+    """One request, to ``:commit``, naming the record's own document path."""
+    api, calls = _capturing_api(monkeypatch)
+    built = _a_diaper()
+
+    await api.async_commit(_Session(), daily_action_path("adam0001", built["uid"]), built)
+
+    assert calls[0]["method"] == "POST"
+    assert calls[0]["url"] == f"{FIRESTORE_URL}:commit"
+    write = calls[0]["json_body"]["writes"][0]
+    assert write["update"]["name"] == (
+        f"{DOCUMENT_ROOT}/babyData/babyUid_adam0001/dailyActions/{built['uid']}"
+    )
+
+
+async def test_a_write_asks_the_server_to_stamp_svt(monkeypatch):
+    """The whole read path follows ``svt``, so a write has to move it.
+
+    Without the transform our own row would be invisible to our own incremental
+    read and to the live stream, and only a full re-listing would ever show it.
+    """
+    api, calls = _capturing_api(monkeypatch)
+
+    await api.async_commit(_Session(), "babyData/babyUid_adam0001/dailyActions/x", _a_diaper())
+
+    write = calls[0]["json_body"]["writes"][0]
+    assert write["updateTransforms"] == [
+        {"fieldPath": "svt", "setToServerValue": "REQUEST_TIME"}
+    ]
+    assert "svt" not in write["update"]["fields"]
+
+
+async def test_a_write_sends_the_apps_own_encoding(monkeypatch):
+    """The flags as native 0/1, the millis as integers, the mask on every field."""
+    api, calls = _capturing_api(monkeypatch)
+    built = _a_diaper()
+
+    await api.async_commit(_Session(), daily_action_path("adam0001", built["uid"]), built)
+
+    write = calls[0]["json_body"]["writes"][0]
+    fields = write["update"]["fields"]
+    assert fields["pee"] == {"integerValue": "1"}
+    assert fields["poo"] == {"integerValue": "0"}
+    assert fields["startMillis"] == {"integerValue": "1750000000000"}
+    assert write["updateMask"]["fieldPaths"] == list(built)
+
+
+async def test_a_create_can_insist_on_being_a_create(monkeypatch):
+    api, calls = _capturing_api(monkeypatch)
+
+    await api.async_commit(
+        _Session(), "babyData/babyUid_adam0001/dailyActions/x", _a_diaper(), exists=False
+    )
+
+    assert calls[0]["json_body"]["writes"][0]["currentDocument"] == {"exists": False}
+
+
+async def test_a_commit_that_reports_a_refused_write_is_not_a_success(monkeypatch):
+    """A commit answers 200 with a per-write status.
+
+    A refusal that arrives this way must be raised, not returned as a write that
+    happened — a caller that logged a diaper has to be able to know it did not.
+    """
+    api, _ = _capturing_api(
+        monkeypatch,
+        {"writeResults": [{"status": {"code": 9, "message": "FAILED_PRECONDITION"}}]},
+    )
+
+    with pytest.raises(BabyDaybookApiError) as err:
+        await api.async_commit(_Session(), "babyData/babyUid_adam0001/dailyActions/x", _a_diaper())
+    assert "FAILED_PRECONDITION" in str(err.value)
+
+
+async def test_a_commit_that_is_not_an_object_is_not_a_write(monkeypatch):
+    api, _ = _capturing_api(monkeypatch, "not a commit result")
+
+    with pytest.raises(BabyDaybookApiError):
+        await api.async_commit(_Session(), "babyData/babyUid_adam0001/dailyActions/x", _a_diaper())
+
+
+def test_a_document_path_is_the_apps_own_layout():
+    assert daily_action_path("adam0001", "x") == "babyData/babyUid_adam0001/dailyActions/x"
+    # An already-prefixed uid is not prefixed twice.
+    assert daily_action_path("babyUid_adam0001", "x") == "babyData/babyUid_adam0001/dailyActions/x"
