@@ -60,6 +60,10 @@ icon in a local `brand/` folder — a mechanism Home Assistant added in **2026.3
 
 One device per baby; entity ids are `…_<baby>_<sensor>`, e.g. `sensor.adam_next_nap_wake_up`.
 
+Every entity below is a reading. Turning on **Write to the log** adds three buttons (wet, dirty, both)
+and three switches (Sleeping, Feeding left, Feeding right) per baby — see
+[Writing to the log](#writing-to-the-log).
+
 | Entity | Device class | Meaning |
 |---|---|---|
 | `binary_sensor.…_sleeping_now` | occupancy | On while a *sleeping* timer is running. Attributes: `asleep_since`, `sleep_kind` (`nap`/`night`), `next_nap_wake_up`, `predicted_bedtime` |
@@ -228,6 +232,67 @@ current ones. Without the flag a held log and a genuinely quiet period both look
 The response is `baby`, `baby_uid`, `start`, `end`, `retention_days`, `truncated`, `data_stale`,
 `data_stale_since`, `count`, `totals` (per activity: `count` and `minutes`) and `activities` — each
 with `uid`, `type`, `activity`, `start`, `end`, `in_progress`, `minutes` and `minutes_in_window`.
+
+## Writing to the log
+
+**The integration is read-only until you say otherwise.** Writing to the baby's real log — the log the
+app on your phone shows — is an option, and it starts off: *Settings → Devices & Services → Baby
+Daybook → Configure → **Write to the log***. Nothing below exists until you turn it on, and turning it
+back off puts it out of service again.
+
+Once it is on, each baby gets three **buttons** (wet, dirty, both — the app's own one-tap actions) and
+three **switches**: *Sleeping*, *Feeding left* and *Feeding right*. On starts the timer, off ends it.
+A feeding switch does what the app's own side buttons do: tapping the other side moves the running
+session onto it, crediting the side it was on, and tapping one while nothing runs starts a session on
+that side.
+
+### The services
+
+Every one takes `baby` (only needed when the account follows more than one), and a time as either
+`minutes_ago` or `at` — never both.
+
+| Service | Data | Writes |
+| --- | --- | --- |
+| `baby_daybook.log_diaper` | `kind` (`wet`/`dirty`/`mixed`), `minutes_ago` or `at` | a diaper change |
+| `baby_daybook.fell_asleep` | — | starts the sleep timer, now |
+| `baby_daybook.woke_up` | — | ends the running sleep |
+| `baby_daybook.start_breastfeeding` | `side` (`left`/`right`) | starts a feeding session |
+| `baby_daybook.stop_breastfeeding` | — | ends the running session, crediting its side |
+| `baby_daybook.log_bottle` | `amount` (ml, 1–500), `minutes_ago` or `at` | a bottle |
+| `baby_daybook.correct_diaper` | `kind` and/or `minutes_ago` or `at` | fixes the newest diaper |
+| `baby_daybook.add_note` | `note` | a note on the newest activity |
+| `baby_daybook.delete_last` | — | removes the newest activity |
+
+```yaml
+- action: baby_daybook.log_diaper
+  data:
+    kind: wet
+    minutes_ago: 10
+- action: baby_daybook.fell_asleep
+```
+
+The last three act on the **newest** row, as the server has it — not on what the integration last read.
+
+### What it refuses, and why
+
+A write refuses rather than guessing. It never touches the log when it does:
+
+* a time in the future, or `minutes_ago` and `at` together;
+* a correction that would move a row by more than three hours — past that you are describing a
+  different event, and log a new activity instead;
+* starting a sleep (or a feeding) while one is already running — a second row for one sleep is worse
+  than a refusal;
+* ending a sleep or a feeding that is not running;
+* a bottle outside 1–500 ml;
+* anything at all, while *Write to the log* is off.
+
+**Starting or stopping a timer re-reads the server first.** A phone can tap "sleep" seconds before an
+automation fires, and the integration's own copy of the log is up to a poll old: a stop written against
+that copy would find nothing running and start a second sleep. So the timer services ask the backend
+what is running right now, and act on that — one extra read, only when a timer actually changes.
+
+Everything written here lands the way the app's own writes do: the same fields, and a server-stamped
+write time, so the phone shows it (and the integration sees its own write come back) within seconds.
 
 ## Troubleshooting
 

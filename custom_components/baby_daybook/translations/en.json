@@ -139,6 +139,28 @@
       "last_daily_note": {
         "name": "Last daily note"
       }
+    },
+    "button": {
+      "log_diaper_wet": {
+        "name": "Log wet diaper"
+      },
+      "log_diaper_dirty": {
+        "name": "Log dirty diaper"
+      },
+      "log_diaper_mixed": {
+        "name": "Log both"
+      }
+    },
+    "switch": {
+      "sleep": {
+        "name": "Sleeping"
+      },
+      "feeding_left": {
+        "name": "Feeding left"
+      },
+      "feeding_right": {
+        "name": "Feeding right"
+      }
     }
   },
   "services": {
@@ -253,6 +275,52 @@
         "at": {
           "name": "At",
           "description": "When it happened. Give this or minutes_ago, not both."
+        }
+      }
+    },
+    "correct_diaper": {
+      "name": "Correct the last diaper",
+      "description": "Fix the newest diaper change in the app's log: what kind it was, when it happened, or both. Corrects the last one, as the server has it. This account must have \"Write to the log\" turned on.",
+      "fields": {
+        "baby": {
+          "name": "Baby",
+          "description": "Name or id of the baby. Only needed when the account follows more than one."
+        },
+        "kind": {
+          "name": "Kind",
+          "description": "What it should have been: wet, dirty, or both. Left out keeps what is logged."
+        },
+        "minutes_ago": {
+          "name": "Minutes ago",
+          "description": "The time it should have, this many minutes back."
+        },
+        "at": {
+          "name": "At",
+          "description": "The time it should have had. Give this or minutes_ago, not both."
+        }
+      }
+    },
+    "add_note": {
+      "name": "Add a note",
+      "description": "Attach a note to the newest activity in the log. Corrects the last one, as the server has it.",
+      "fields": {
+        "baby": {
+          "name": "Baby",
+          "description": "Name or id of the baby. Only needed when the account follows more than one."
+        },
+        "note": {
+          "name": "Note",
+          "description": "The note to attach."
+        }
+      }
+    },
+    "delete_last": {
+      "name": "Delete the last activity",
+      "description": "Remove the newest activity from the log. The app deletes softly, and so does this: the row is marked deleted rather than erased, so the phone follows.",
+      "fields": {
+        "baby": {
+          "name": "Baby",
+          "description": "Name or id of the baby. Only needed when the account follows more than one."
         }
       }
     }

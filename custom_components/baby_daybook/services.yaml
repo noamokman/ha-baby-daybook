@@ -102,3 +102,41 @@ log_bottle:
     at:
       selector:
         datetime:
+
+# The three that act on the NEWEST row: the correction, the note and the delete.
+# What they act on is a question for the server, so each reads it before writing.
+correct_diaper:
+  fields:
+    baby:
+      selector:
+        text:
+    kind:
+      selector:
+        select:
+          options: [wet, dirty, mixed]
+    minutes_ago:
+      selector:
+        number:
+          min: 0
+          max: 1440
+          unit_of_measurement: min
+          mode: box
+    at:
+      selector:
+        datetime:
+
+add_note:
+  fields:
+    baby:
+      selector:
+        text:
+    note:
+      required: true
+      selector:
+        text:
+
+delete_last:
+  fields:
+    baby:
+      selector:
+        text:

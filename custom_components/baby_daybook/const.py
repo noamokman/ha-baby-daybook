@@ -165,6 +165,9 @@ SERVICE_WOKE_UP: Final = "woke_up"
 SERVICE_START_BREASTFEEDING: Final = "start_breastfeeding"
 SERVICE_STOP_BREASTFEEDING: Final = "stop_breastfeeding"
 SERVICE_LOG_BOTTLE: Final = "log_bottle"
+SERVICE_CORRECT_DIAPER: Final = "correct_diaper"
+SERVICE_ADD_NOTE: Final = "add_note"
+SERVICE_DELETE_LAST: Final = "delete_last"
 
 # The bottle bounds this integration will *offer*: the record itself tolerates a
 # wider range (``MAX_VOLUME_ML``, the app's own clamp), but a service a person

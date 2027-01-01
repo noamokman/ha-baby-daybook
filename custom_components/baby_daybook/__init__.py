@@ -37,7 +37,19 @@ from .services import async_setup_services, async_unload_services
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
+# Every platform is forwarded whatever the options say; the two *writing* ones
+# create nothing unless the account has switched writing on, which each of them
+# checks for itself. Making the forwarded list depend on the option looks tidier and
+# is a trap: unload would then be handed the list the option implies *after* the
+# change, so a reload that turns writing off never unloads the components it built
+# (and the buttons stay on the dashboard, pressing into a refusal). The gate belongs
+# in the platform, where the same list is loaded and unloaded.
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.SENSOR,
+    Platform.BUTTON,
+    Platform.SWITCH,
+]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
