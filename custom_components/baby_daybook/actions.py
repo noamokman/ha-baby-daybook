@@ -418,8 +418,14 @@ def delete_changes(*, now: int | None = None) -> dict[str, Any]:
     The app spreads the whole record and sets ``deleted``; naming only these two
     fields reaches the same state while touching nothing else, which matters when
     the phone is editing the same row.
+
+    ``deleted`` is a **boolean**, which is what the app's own tombstones carry (all
+    114 of Adam's do). This is not the 0/1 the app uses for ``pee``/``poo``/
+    ``inProgress``: an integer here is a type the app's model cannot cast, and a log
+    holding one made **both** phones fail to sync until it was removed. The two
+    fields are pinned by ``test_a_delete_is_shaped_like_the_apps_own_tombstone``.
     """
-    return {"deleted": 1, "updatedMillis": now_millis() if now is None else int(now)}
+    return {"deleted": True, "updatedMillis": now_millis() if now is None else int(now)}
 
 
 def retime_changes(

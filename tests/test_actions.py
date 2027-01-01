@@ -382,13 +382,40 @@ def test_switching_the_side_of_an_activity_that_has_none_is_refused():
 # ---------------------------------------------------------------------------
 
 
-def test_a_delete_is_soft_like_the_apps():
+def test_a_delete_is_soft_like_the_apps() -> None:
     """The phone syncs both ways and hides tombstones; nothing is hard-deleted."""
     changes = delete_changes()
 
-    assert changes["deleted"] == 1
+    assert changes["deleted"] is True
     assert changes["updatedMillis"] >= START
     assert "endMillis" not in changes
+
+
+def test_a_delete_carries_the_apps_own_boolean() -> None:
+    """``deleted`` is a **boolean** — the one field the app does not use ``0``/``1`` for.
+
+    Measured against Adam's own collection: all 114 of the app's tombstones carry
+    ``booleanValue`` for ``deleted``, while ``pee``/``poo``/``inProgress``/
+    ``hairWash`` are integers. A row written here with an integer ``1`` was the only
+    such document in the whole log, and it stopped **both** phones from syncing
+    (2027-01-01) — the app's model cannot cast ``1`` to a bool.
+
+    This goes through the real write body, not just the change mapping, because the
+    coercion that turns the four flag fields into integers must not touch this one.
+    """
+    built = build_record(
+        activity_type="diaper_change", user_uid="u", baby_uid="b", start_millis=START, pee=True
+    )
+    fields = commit_write(
+        "babyData/babyUid_b/dailyActions/a-row", {**built, **delete_changes(now=START)}
+    )["update"]["fields"]
+
+    assert fields["deleted"] == {"booleanValue": True}
+    # …and the flag fields stay the integers the app writes them as.
+    assert fields["pee"] == {"integerValue": "1"}
+    assert fields["poo"] == {"integerValue": "0"}
+    assert fields["inProgress"] == {"integerValue": "0"}
+    assert fields["hairWash"] == {"integerValue": "0"}
 
 
 def test_a_correction_moves_the_start_and_matches_the_end():
