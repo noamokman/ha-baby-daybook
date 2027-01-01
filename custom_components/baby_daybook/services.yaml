@@ -61,3 +61,44 @@ woke_up:
     baby:
       selector:
         text:
+
+start_breastfeeding:
+  fields:
+    baby:
+      selector:
+        text:
+    side:
+      required: true
+      selector:
+        select:
+          options: [left, right]
+
+stop_breastfeeding:
+  fields:
+    baby:
+      selector:
+        text:
+
+log_bottle:
+  fields:
+    baby:
+      selector:
+        text:
+    amount:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 500
+          unit_of_measurement: ml
+          mode: box
+    minutes_ago:
+      selector:
+        number:
+          min: 0
+          max: 1440
+          unit_of_measurement: min
+          mode: box
+    at:
+      selector:
+        datetime:

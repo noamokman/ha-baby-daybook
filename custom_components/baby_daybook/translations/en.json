@@ -209,6 +209,52 @@
           "description": "Name or id of the baby. Only needed when the account follows more than one."
         }
       }
+    },
+    "start_breastfeeding": {
+      "name": "Start breastfeeding",
+      "description": "Start a feeding session on one side. Refused when a session is already running, so one started on the phone is never logged twice.",
+      "fields": {
+        "baby": {
+          "name": "Baby",
+          "description": "Name or id of the baby. Only needed when the account follows more than one."
+        },
+        "side": {
+          "name": "Side",
+          "description": "Which side is being fed. A session is credited to the side it was on."
+        }
+      }
+    },
+    "stop_breastfeeding": {
+      "name": "Stop breastfeeding",
+      "description": "End the feeding session that is running, crediting the side it was on.",
+      "fields": {
+        "baby": {
+          "name": "Baby",
+          "description": "Name or id of the baby. Only needed when the account follows more than one."
+        }
+      }
+    },
+    "log_bottle": {
+      "name": "Log a bottle",
+      "description": "Write a bottle to the app's log. This account must have \"Write to the log\" turned on.",
+      "fields": {
+        "baby": {
+          "name": "Baby",
+          "description": "Name or id of the baby. Only needed when the account follows more than one."
+        },
+        "amount": {
+          "name": "Amount",
+          "description": "Millilitres. Between 1 and 500."
+        },
+        "minutes_ago": {
+          "name": "Minutes ago",
+          "description": "When it happened, this many minutes back. Now when left out."
+        },
+        "at": {
+          "name": "At",
+          "description": "When it happened. Give this or minutes_ago, not both."
+        }
+      }
     }
   }
 }

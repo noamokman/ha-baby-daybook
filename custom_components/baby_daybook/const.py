@@ -162,6 +162,16 @@ DEFAULT_ENABLE_WRITES: Final = False
 SERVICE_LOG_DIAPER: Final = "log_diaper"
 SERVICE_FELL_ASLEEP: Final = "fell_asleep"
 SERVICE_WOKE_UP: Final = "woke_up"
+SERVICE_START_BREASTFEEDING: Final = "start_breastfeeding"
+SERVICE_STOP_BREASTFEEDING: Final = "stop_breastfeeding"
+SERVICE_LOG_BOTTLE: Final = "log_bottle"
+
+# The bottle bounds this integration will *offer*: the record itself tolerates a
+# wider range (``MAX_VOLUME_ML``, the app's own clamp), but a service a person
+# writes an automation against should refuse a number that is far more likely a
+# typo than a feed. 1-500 ml covers every bottle a baby drinks.
+MIN_BOTTLE_ML: Final = 1
+MAX_BOTTLE_ML: Final = 500
 
 # The app's own diaper kinds, as the two flags every reader of a diaper row uses.
 # `mixed` is both flags rather than a third kind — the phone's own reader has no

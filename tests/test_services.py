@@ -33,9 +33,13 @@ from custom_components.baby_daybook.const import (
     CONF_USER_ID,
     DOMAIN,
     HISTORY_MAX_DAYS,
+    MAX_BOTTLE_ML,
     SERVICE_FELL_ASLEEP,
     SERVICE_GET_HISTORY,
+    SERVICE_LOG_BOTTLE,
     SERVICE_LOG_DIAPER,
+    SERVICE_START_BREASTFEEDING,
+    SERVICE_STOP_BREASTFEEDING,
     SERVICE_WOKE_UP,
 )
 from custom_components.baby_daybook.coordinator import BabyData
@@ -830,3 +834,115 @@ async def test_waking_up_with_no_running_sleep_is_refused(hass, monkeypatch, row
         await _write(hass, SERVICE_WOKE_UP)
     assert "not asleep" in str(err.value)
     assert _commits() == []
+
+
+# A feeding the phone started, on the left, last night.
+RUNNING_FEED = {
+    "uid": "f-running",
+    "type": "breastfeeding",
+    "startMillis": at(-1, 20),
+    "endMillis": 0,
+    "inProgress": 1,
+    "side": "left",
+    "duration": 0,
+}
+
+
+async def test_starting_a_feeding_writes_the_side_it_was_given(hass, monkeypatch, rows):
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+
+    await _write(hass, SERVICE_START_BREASTFEEDING, side="right")
+
+    assert len(_commits()) == 1
+    fields = _commits()[0][1]["fields"]
+    assert fields["type"] == "breastfeeding"
+    assert fields["side"] == "right"
+    assert fields["inProgress"] is True
+    # Nothing is credited until it stops: a session that has just begun has fed
+    # for no measurable time.
+    assert fields["leftDuration"] == 0
+    assert fields["rightDuration"] == 0
+
+
+async def test_a_side_the_app_does_not_have_is_refused(hass, monkeypatch, rows):
+    """`both` is a pump's state, not a feeding side, and the schema says so."""
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+
+    with pytest.raises(vol.Invalid):
+        await _write(hass, SERVICE_START_BREASTFEEDING, side="both")
+
+    assert _commits() == []
+
+
+async def test_a_feeding_session_already_running_is_not_started_again(
+    hass, monkeypatch, rows
+):
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+    monkeypatch.setattr(RowsApi, "rows", with_svt([dict(RUNNING_FEED)]))
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _write(hass, SERVICE_START_BREASTFEEDING, side="right")
+    assert "already" in str(err.value) or "has been feeding" in str(err.value)
+    assert _commits() == []
+
+
+async def test_stopping_a_feeding_credits_the_side_it_was_on(hass, monkeypatch, rows):
+    """The whole session goes to the side that was fed, which is what the app
+    shows — and what keeps the side totals adding up to the session."""
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+    monkeypatch.setattr(RowsApi, "rows", with_svt([dict(RUNNING_FEED)]))
+
+    await _write(hass, SERVICE_STOP_BREASTFEEDING)
+
+    assert len(_commits()) == 1
+    path, write = _commits()[0]
+    assert path == f"babyData/babyUid_{ADAM['uid']}/dailyActions/{RUNNING_FEED['uid']}"
+    fields = write["fields"]
+    assert fields["inProgress"] is False
+    assert fields["leftDuration"] == fields["endMillis"] - RUNNING_FEED["startMillis"]
+    # Only the side that was fed is named: the write is masked, so the other side
+    # stays exactly as the app has it.
+    assert "rightDuration" not in fields
+
+
+async def test_logging_a_bottle_writes_the_volume(hass, monkeypatch, rows):
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+
+    before = int(dt_util.utcnow().timestamp() * 1000)
+    await _write(hass, SERVICE_LOG_BOTTLE, amount=120, minutes_ago=15)
+
+    fields = _commits()[0][1]["fields"]
+    assert fields["type"] == "bottle"
+    assert fields["volume"] == 120
+    assert before - 15 * 60_000 <= fields["startMillis"] <= before - 15 * 60_000 + 2_000
+
+
+async def test_a_bottle_outside_the_range_is_refused(hass, monkeypatch, rows):
+    """500 ml is a big feed; 5000 is a typo with a decimal point in it.
+
+    The boundary is asserted as a number rather than as ``MAX_BOTTLE_ML + 1``: a
+    test that reads the constant it is pinning moves with it, and would pass just
+    as happily with the bound raised to a litre.
+    """
+    await setup_entry(
+        hass, monkeypatch, api_class=RowsApi, options={CONF_ENABLE_WRITES: True}
+    )
+
+    for amount in (0, 501):
+        with pytest.raises(vol.Invalid):
+            await _write(hass, SERVICE_LOG_BOTTLE, amount=amount)
+    assert _commits() == []
+
+    # And the top of the range is an ordinary feed that goes through.
+    await _write(hass, SERVICE_LOG_BOTTLE, amount=MAX_BOTTLE_ML)
+    assert _commits()[0][1]["fields"]["volume"] == 500

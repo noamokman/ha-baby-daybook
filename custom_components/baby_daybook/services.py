@@ -13,7 +13,7 @@ from __future__ import annotations
 import functools
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import voluptuous as vol
 from homeassistant.core import (
@@ -30,9 +30,11 @@ from .actions import ActionError, build_record, now_millis, stop_changes
 from .activities import (
     activity_in_window,
     activity_window_minutes,
+    is_feeding,
     is_running,
     is_sleep,
     normalize_activities,
+    normalize_activity,
     sleep_duration_minutes,
 )
 from .api import daily_action_path
@@ -44,19 +46,26 @@ from .const import (
     DOMAIN,
     HISTORY_DEFAULT_DAYS,
     HISTORY_MAX_DAYS,
+    MAX_BOTTLE_ML,
     MAX_MINUTES_AGO,
+    MIN_BOTTLE_ML,
     SERVICE_ACTIVITIES,
     SERVICE_FELL_ASLEEP,
     SERVICE_GET_HISTORY,
+    SERVICE_LOG_BOTTLE,
     SERVICE_LOG_DIAPER,
+    SERVICE_START_BREASTFEEDING,
+    SERVICE_STOP_BREASTFEEDING,
     SERVICE_WOKE_UP,
+    TYPE_BOTTLE,
+    TYPE_BREASTFEEDING,
     TYPE_DIAPER,
     TYPE_SLEEPING,
 )
 from .coordinator import payload_held_since
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from . import BabyDaybookConfigEntry
     from .coordinator import BabyData
@@ -71,6 +80,8 @@ ATTR_END = "end"
 ATTR_KIND = "kind"
 ATTR_MINUTES_AGO = "minutes_ago"
 ATTR_AT = "at"
+ATTR_SIDE = "side"
+ATTR_AMOUNT = "amount"
 
 # What the log carries, read back to the name a caller used.
 _ACTIVITY_NAMES = {type_id: name for name, type_id in SERVICE_ACTIVITIES.items()}
@@ -108,6 +119,29 @@ LOG_DIAPER_SCHEMA = vol.Schema(
 # phone can have beaten us to.
 TIMER_SCHEMA = vol.Schema({vol.Optional(ATTR_BABY): cv.string})
 
+# Which side is being fed is asked for rather than defaulted: a session logged on
+# the wrong side is a wrong number in every daily total that reads sides, and the
+# app's own clients all make the person choose. `both` is absent deliberately — it
+# is a pump's state, reached by switching sides, not a way to start feeding.
+_FEEDING_SIDES: Final = ("left", "right")
+
+START_BREASTFEEDING_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_BABY): cv.string,
+        vol.Required(ATTR_SIDE): vol.In(_FEEDING_SIDES),
+    }
+)
+
+LOG_BOTTLE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_BABY): cv.string,
+        vol.Required(ATTR_AMOUNT): vol.All(
+            vol.Coerce(int), vol.Range(min=MIN_BOTTLE_ML, max=MAX_BOTTLE_ML)
+        ),
+        **_WHEN,
+    }
+)
+
 
 @callback
 def async_setup_services(hass: HomeAssistant) -> None:
@@ -132,35 +166,19 @@ def async_setup_services(hass: HomeAssistant) -> None:
         # nothing to gain, and HA says so rather than returning silently.
         supports_response=SupportsResponse.ONLY,
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_LOG_DIAPER,
-        functools.partial(_async_log_diaper, hass),
-        schema=LOG_DIAPER_SCHEMA,
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_FELL_ASLEEP,
-        functools.partial(_async_fell_asleep, hass),
-        schema=TIMER_SCHEMA,
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_WOKE_UP,
-        functools.partial(_async_woke_up, hass),
-        schema=TIMER_SCHEMA,
-    )
+    for service in _WRITE_SERVICES:
+        hass.services.async_register(
+            DOMAIN,
+            service,
+            functools.partial(_WRITE_HANDLERS[service], hass),
+            schema=_WRITE_SCHEMAS[service],
+        )
 
 
 @callback
 def async_unload_services(hass: HomeAssistant) -> None:
     """Drop the services, once no entry is left to answer for."""
-    for service in (
-        SERVICE_GET_HISTORY,
-        SERVICE_LOG_DIAPER,
-        SERVICE_FELL_ASLEEP,
-        SERVICE_WOKE_UP,
-    ):
+    for service in (SERVICE_GET_HISTORY, *_WRITE_SERVICES):
         if hass.services.has_service(DOMAIN, service):
             hass.services.async_remove(DOMAIN, service)
 
@@ -491,24 +509,30 @@ async def _async_change(
     )
 
 
-async def _async_running_sleep(
-    entry: BabyDaybookConfigEntry, baby_uid: str
+async def _async_running(
+    entry: BabyDaybookConfigEntry, baby_uid: str, matches: Callable[[Any], bool]
 ) -> dict[str, Any] | None:
-    """This baby's running sleep, read from the server *now*.
+    """This baby's running record of one kind, read from the server *now*.
 
     Not from the coordinator, and that is the point of it: a phone can start a
     timer a few seconds before an automation fires, while the coordinator's copy is
     up to a poll old. A stop written against that view finds nothing running and
-    creates a second sleep; a start written against it adds the duplicate the card
+    creates a second record; a start written against it adds the duplicate the card
     asks us to avoid. The cost is one listing, and only when a timer is actually
     being started or stopped.
     """
     rows = await entry.runtime_data.api.async_list_actions(
         entry.runtime_data.session, baby_uid
     )
-    for row in normalize_activities(rows):
-        if is_sleep(row) and is_running(row):
-            return row
+    for row in rows:
+        normalized = normalize_activity(row)
+        if normalized is not None and matches(normalized) and is_running(normalized):
+            # The **app's own row**, not our projection of it. A change is built
+            # from the fields the app wrote, and normalization is a reading view:
+            # it drops `side`, `leftDuration` and `rightDuration`, which is exactly
+            # what a feeding stop credits. Returning the normalized row here would
+            # write a session whose sides account for none of it.
+            return dict(row)
     return None
 
 
@@ -535,7 +559,7 @@ async def _async_fell_asleep(hass: HomeAssistant, call: ServiceCall) -> None:
     """Start the sleep timer — unless this baby is already asleep."""
     entry, baby, uid = _resolve_baby(hass, call)
     _ensure_writes_enabled(entry)
-    running = await _async_running_sleep(entry, uid)
+    running = await _async_running(entry, uid, is_sleep)
     if running is not None:
         raise ServiceValidationError(
             f"{baby.name} has been asleep since {_moment(running.get('startMillis'))}: "
@@ -556,7 +580,7 @@ async def _async_woke_up(hass: HomeAssistant, call: ServiceCall) -> None:
     """End the sleep that is actually running, per the server."""
     entry, baby, uid = _resolve_baby(hass, call)
     _ensure_writes_enabled(entry)
-    running = await _async_running_sleep(entry, uid)
+    running = await _async_running(entry, uid, is_sleep)
     if running is None:
         raise ServiceValidationError(
             f"{baby.name} is not asleep: there is no running sleep to end."
@@ -569,3 +593,93 @@ async def _async_woke_up(hass: HomeAssistant, call: ServiceCall) -> None:
         # something the integration will not do".
         raise ServiceValidationError(str(err)) from err
     await _async_change(entry, uid, running, changes)
+
+
+async def _async_start_breastfeeding(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Start a feeding session on one side — unless one is already running."""
+    entry, baby, uid = _resolve_baby(hass, call)
+    _ensure_writes_enabled(entry)
+    running = await _async_running(entry, uid, is_feeding)
+    if running is not None:
+        raise ServiceValidationError(
+            f"{baby.name} has been feeding since "
+            f"{_moment(running.get('startMillis'))}: a second session would be a "
+            f"second row. Use `{DOMAIN}.{SERVICE_STOP_BREASTFEEDING}` to end this one."
+        )
+    record = build_record(
+        activity_type=TYPE_BREASTFEEDING,
+        user_uid=entry.runtime_data.session.user_id,
+        baby_uid=uid,
+        start_millis=now_millis(),
+        side=str(call.data[ATTR_SIDE]),
+        in_progress=True,
+    )
+    await _async_write(entry, uid, record)
+
+
+async def _async_stop_breastfeeding(hass: HomeAssistant, call: ServiceCall) -> None:
+    """End the feeding session that is running, crediting the side it was on."""
+    entry, baby, uid = _resolve_baby(hass, call)
+    _ensure_writes_enabled(entry)
+    running = await _async_running(entry, uid, is_feeding)
+    if running is None:
+        raise ServiceValidationError(
+            f"{baby.name} is not feeding: there is no running session to end."
+        )
+    try:
+        changes = stop_changes(running, end_millis=now_millis())
+    except ActionError as err:
+        raise ServiceValidationError(str(err)) from err
+    await _async_change(entry, uid, running, changes)
+
+
+async def _async_log_bottle(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Log a bottle, now or a stated while ago.
+
+    The volume goes in ``volume``, which is the field the app's own bottle rows
+    carry and the field every reader here totals — the record's ``amount``/
+    ``amountUnit`` pair belongs to the kinds that count things rather than
+    millilitres.
+    """
+    entry, _baby, uid = _resolve_baby(hass, call)
+    _ensure_writes_enabled(entry)
+    record = build_record(
+        activity_type=TYPE_BOTTLE,
+        user_uid=entry.runtime_data.session.user_id,
+        baby_uid=uid,
+        start_millis=_at_millis(call),
+        volume=int(call.data[ATTR_AMOUNT]),
+    )
+    await _async_write(entry, uid, record)
+
+
+# What the write services are, which handler answers each, and what it validates
+# against — one place, so setup and unload cannot disagree about the set. Declared
+# after the handlers because it names them: ``async_setup_services`` reads this when
+# a service is registered, not when the module is imported.
+_WRITE_SERVICES: Final = (
+    SERVICE_LOG_DIAPER,
+    SERVICE_FELL_ASLEEP,
+    SERVICE_WOKE_UP,
+    SERVICE_START_BREASTFEEDING,
+    SERVICE_STOP_BREASTFEEDING,
+    SERVICE_LOG_BOTTLE,
+)
+
+_WRITE_SCHEMAS: Final = {
+    SERVICE_LOG_DIAPER: LOG_DIAPER_SCHEMA,
+    SERVICE_FELL_ASLEEP: TIMER_SCHEMA,
+    SERVICE_WOKE_UP: TIMER_SCHEMA,
+    SERVICE_START_BREASTFEEDING: START_BREASTFEEDING_SCHEMA,
+    SERVICE_STOP_BREASTFEEDING: TIMER_SCHEMA,
+    SERVICE_LOG_BOTTLE: LOG_BOTTLE_SCHEMA,
+}
+
+_WRITE_HANDLERS: Final = {
+    SERVICE_LOG_DIAPER: _async_log_diaper,
+    SERVICE_FELL_ASLEEP: _async_fell_asleep,
+    SERVICE_WOKE_UP: _async_woke_up,
+    SERVICE_START_BREASTFEEDING: _async_start_breastfeeding,
+    SERVICE_STOP_BREASTFEEDING: _async_stop_breastfeeding,
+    SERVICE_LOG_BOTTLE: _async_log_bottle,
+}
