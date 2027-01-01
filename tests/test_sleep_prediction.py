@@ -281,3 +281,24 @@ def test_golden_file_records_its_provenance():
     assert expected["sdk"].startswith("@kamilio/baby-daybook-sdk@")
     assert expected["timeZone"] == "Asia/Jerusalem"
     assert json.dumps(expected)  # serialisable, no NaN/Infinity
+
+
+def test_the_schedule_table_is_read_once_and_kept():
+    """Every prediction asks for the table; the file is read and parsed once.
+
+    Re-reading it per prediction was a blocking file read on the event loop — the
+    thing Home Assistant flagged on the first live install.
+    """
+    first = sleep_module.load_sample_schedules()
+    assert first is sleep_module.load_sample_schedules()
+    assert len(first) == 42
+
+
+def test_a_named_path_is_read_rather_than_cached(tmp_path):
+    """The cache is the *module's* table only: a caller naming a path gets that file."""
+    other = tmp_path / "schedules.json"
+    other.write_text(json.dumps([{"ageMonths": 1}]), encoding="utf-8")
+
+    assert sleep_module.load_sample_schedules(other) == [{"ageMonths": 1}]
+    # …and the module's own table is untouched by it.
+    assert len(sleep_module.load_sample_schedules()) == 42

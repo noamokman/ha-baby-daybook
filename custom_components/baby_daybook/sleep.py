@@ -47,6 +47,9 @@ __all__ = [
 
 SAMPLE_SCHEDULES_PATH = Path(__file__).parent / "data" / "sample-schedules.json"
 
+# The parsed table, filled once per process — see `load_sample_schedules`.
+_SAMPLE_SCHEDULES: list[dict[str, Any]] | None = None
+
 PREDICTION_MIN_AGE_MONTHS = 2
 PREDICTION_MAX_AGE_MONTHS = 59
 
@@ -124,9 +127,23 @@ def round_to_five_minutes(millis: int) -> int:
 # schedule table
 # ---------------------------------------------------------------------------
 def load_sample_schedules(path: Path | str | None = None) -> list[dict[str, Any]]:
-    """Load the 42-entry sample sleep-schedule table."""
-    with open(path or SAMPLE_SCHEDULES_PATH, encoding="utf-8") as handle:
-        return json.load(handle)
+    """Load the 42-entry sample sleep-schedule table — once.
+
+    The table is read and parsed once and kept. Every prediction asks for it, and
+    re-reading a file per prediction is both wasted work and a **blocking read on
+    the event loop**, which Home Assistant flagged on the first live install. Setup
+    warms it through an executor (``async_setup_entry``), so no call on the loop ever
+    reads the file; a caller naming its own ``path`` — the tests do — is served
+    directly and leaves the cache alone.
+    """
+    global _SAMPLE_SCHEDULES
+    if path is not None:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    if _SAMPLE_SCHEDULES is None:
+        with open(SAMPLE_SCHEDULES_PATH, encoding="utf-8") as handle:
+            _SAMPLE_SCHEDULES = json.load(handle)
+    return _SAMPLE_SCHEDULES
 
 
 def normalize_baby_age(age_months: float) -> int:

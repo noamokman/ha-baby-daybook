@@ -34,6 +34,7 @@ from .coordinator import (
     cannot_read_issue_prefix,
 )
 from .services import async_setup_services, async_unload_services
+from .sleep import load_sample_schedules
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -139,6 +140,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: BabyDaybookConfigEntry) -> bool:
     """Set up Baby Daybook from a config entry."""
+    # The prediction table is read and parsed once, here, off the event loop: every
+    # prediction asks for it, and a file read on the loop is a blocking call Home
+    # Assistant flags (it caught exactly that on the first live install).
+    await hass.async_add_executor_job(load_sample_schedules)
     # Registered here as well as in ``async_setup``: a *reload* (an options save,
     # say) tears the entry down and builds it again without re-running the
     # domain's setup, so a service removed with the last entry would otherwise

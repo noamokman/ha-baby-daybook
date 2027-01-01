@@ -2339,3 +2339,32 @@ async def test_diagnostics_report_a_stream_only_hold(hass, monkeypatch):
 
     exported = diagnostics["babies"][0]
     assert exported["data_stale_since"] == held.isoformat()
+
+
+async def test_setup_reads_the_schedule_table_off_the_event_loop(hass, monkeypatch):
+    """Setup warms the prediction table, and does it off the event loop.
+
+    Watching *which thread* does the read is what makes this observable: the table is
+    cached process-wide, so the first prediction would warm it anyway (on the loop,
+    which is the blocking call Home Assistant flagged on the first live install). The
+    assertion is therefore not "the cache ends up filled" but "setup filled it, in an
+    executor".
+    """
+    import threading
+
+    from custom_components.baby_daybook import sleep as sleep_module
+
+    threads: list[str] = []
+    real = sleep_module.load_sample_schedules
+
+    def spy(*args, **kwargs):
+        threads.append(threading.current_thread().name)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sleep_module, "_SAMPLE_SCHEDULES", None)
+    monkeypatch.setattr("custom_components.baby_daybook.load_sample_schedules", spy)
+
+    await setup_entry(hass, monkeypatch, api_class=FakeApi)
+
+    assert threads, "setup has to warm the table"
+    assert threads[0] != "MainThread", f"the first read ran on the loop ({threads[0]})"
